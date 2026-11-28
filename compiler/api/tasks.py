@@ -99,23 +99,32 @@ async def get_settings(task_id: str, request: Request):
 @router.patch("/tasks/{task_id}/settings", summary="Change settings: [{tool, field, value, step?}], value null takes it back")
 async def patch_settings(task_id: str, body: SettingsChanges, request: Request):
     task = store.get_task(task_id)
-    version = _version_or_404(task)
     catalog = await request.app.state.compiler.catalog()
 
-    settings = task_settings.apply(task.settings or {}, body.changes, TaskSpec.model_validate(version.spec), catalog)
+    settings = task_settings.apply(task.settings or {}, body.changes, [TaskSpec.model_validate(v.spec) for v in _versions(task)], catalog)
 
     return await _settings_view(store.set_settings(task_id, settings), request)
 
 
 async def _settings_view(task, request: Request) -> dict[str, Any]:
-    version = _version_or_404(task)
+    versions = _versions(task)
     catalog = await request.app.state.compiler.catalog()
-    spec = TaskSpec.model_validate(version.spec)
+    specs = [TaskSpec.model_validate(v.spec) for v in versions]
 
-    view = task_settings.view(task.settings or {}, spec, catalog, version.cards or [])
+    view = task_settings.view(task.settings or {}, specs, catalog, [card for v in versions for card in v.cards or []])
 
     # `lines`: the same in words, for the chat to tell the user.
     return {"task_id": task.id, "settings": view, "lines": task_settings.lines(view)}
+
+
+def _versions(task) -> list:
+    """The version whose settings the panel shows, and the draft waiting after it: the
+    steps that draft adds get their own values before it is approved — not first run on
+    the task's («send at once») the moment it is."""
+    shown = _version_or_404(task)
+    waiting = store.base_version(task.id)
+
+    return [shown] if waiting.id == shown.id or waiting.status != "draft" else [shown, waiting]
 
 
 def _version_or_404(task):

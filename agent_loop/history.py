@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 from datetime import timedelta
-from typing import Any
+from typing import Any, Callable
 
 from sqlalchemy import func
 
@@ -132,7 +132,9 @@ def add_message(
         return message.id
 
 
-def llm_history(session_id: str, chars: int) -> list[dict[str, Any]]:
+def llm_history(
+    session_id: str, chars: int, *, within: int = 3, refused: Callable[[str], bool] = lambda text: False,
+) -> list[dict[str, Any]]:
     """The latest messages within `chars` characters as OpenAI messages, never starting
     mid tool-exchange. Counted in characters, not messages: three long letters fill a
     model's context as much as a hundred short replies. The current turn always stays
@@ -224,7 +226,7 @@ def llm_history(session_id: str, chars: int) -> list[dict[str, Any]]:
             "ссылается на то, чего здесь нет, не говори, что этого не было, — скажи, что начало разговора тебе "
             "не видно, и попроси повторить."
         )
-        waiting = pending_actions(session_id)
+        waiting = pending_actions(session_id, within=within, refused=refused)
         if waiting:
             note += " Ждут ответа пользователя: " + "; ".join(f"action_id {event_id} — {what}" for event_id, what in waiting) + "."
         messages[0] = {**messages[0], "content": f"{note}]\n\n{messages[0]['content']}"}
@@ -242,8 +244,24 @@ def _left_out(session_id: str, first_id: int) -> int:
         ) or 0
 
 
-def pending_actions(session_id: str) -> list[tuple[int, str]]:
-    """The chat's actions asked about and not answered yet: (action_id, what), newest last."""
+def user_replies_after(session_id: str, message_id: int | None) -> int:
+    """How many messages the user wrote since that one."""
+    if message_id is None:
+        return 0
+
+    with session() as db:
+        return (
+            db.query(func.count(ChatMessage.id))
+            .filter(ChatMessage.session_id == session_id, ChatMessage.role == "user", ChatMessage.id > message_id)
+            .scalar()
+        ) or 0
+
+
+def pending_actions(session_id: str, within: int = 3, refused: Callable[[str], bool] = lambda text: False) -> list[tuple[int, str]]:
+    """The chat's actions the user may still be answering: asked no more than `within`
+    of their messages ago (agent_loop/loop.py, _ANSWER_WITHIN), and not refused by one of
+    them — a refused one, named as waiting, was offered again and run on a «да» meant for
+    something else. (action_id, what), newest last."""
     with session() as db:
         events = (
             db.query(TraceEvent)
@@ -251,6 +269,16 @@ def pending_actions(session_id: str) -> list[tuple[int, str]]:
             .order_by(TraceEvent.id)
             .all()
         )
+
+        def answers(event: TraceEvent) -> list[str]:
+            rows = (
+                db.query(ChatMessage.content)
+                .filter(ChatMessage.session_id == session_id, ChatMessage.role == "user", ChatMessage.id > (event.message_id or 0))
+                .all()
+            )
+            return [row.content or "" for row in rows]
+
+        events = [event for event in events if len(given := answers(event)) <= within and not any(refused(text) for text in given)]
 
     return [(event.id, f"«{(event.result or {}).get('preview', {}).get('title') or event.tool}» {truncate(json.dumps(event.args, ensure_ascii=False), 200)}") for event in events]
 

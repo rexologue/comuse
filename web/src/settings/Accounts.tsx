@@ -99,13 +99,39 @@ function AccountRow({ account, kind }: { account: Account; kind: AccountKindSpec
   );
 }
 
+// One choice of «Вид»: a kind with one of its providers (presets), or the kind with one's
+// own settings. A provider fills the fields it sets; the form asks for the rest.
+type Choice = { kind: string; preset: string; title: string };
+
+export function choices(kinds: Record<string, AccountKindSpec>): Choice[] {
+  return Object.entries(kinds).flatMap(([kind, spec]) => {
+    const presets = Object.keys(spec.presets);
+    if (presets.length === 0) return [{ kind, preset: "", title: spec.title }];
+
+    return [
+      ...presets.map((preset) => ({ kind, preset, title: spec.preset_titles?.[preset] ?? `${spec.title}: ${preset}` })),
+      { kind, preset: "", title: `${spec.title} — свой сервер` },
+    ];
+  });
+}
+
+// The provider a saved account was made with: the one whose every setting it has.
+export function presetOf(spec: AccountKindSpec | undefined, config: Record<string, unknown>): string {
+  const found = Object.entries(spec?.presets ?? {}).find(([, values]) =>
+    Object.entries(values).every(([key, value]) => String(config[key] ?? "") === String(value)),
+  );
+
+  return found?.[0] ?? "";
+}
+
 // A new account, or an existing one (`account`): then the name and kind stay, the
 // settings start from what is saved, and an empty password keeps the saved one.
 function AccountForm({ kinds, account, onDone }: { kinds: Record<string, AccountKindSpec>; account?: Account; onDone: () => void }) {
   const queryClient = useQueryClient();
   const { busy, error, run } = useAction();
-  const [kindName, setKindName] = useState(account?.kind ?? Object.keys(kinds)[0] ?? "");
-  const [preset, setPreset] = useState("");
+  const options = choices(kinds);
+  const [kindName, setKindName] = useState(account?.kind ?? options[0]?.kind ?? "");
+  const [preset, setPreset] = useState(() => (account ? presetOf(kinds[account.kind], account.config) : options[0]?.preset ?? ""));
   const [name, setName] = useState(account?.name ?? "");
   const [config, setConfig] = useState<Record<string, string>>(() =>
     Object.fromEntries(Object.entries(account?.config ?? {}).map(([key, value]) => [key, value == null ? "" : String(value)])),
@@ -124,7 +150,10 @@ function AccountForm({ kinds, account, onDone }: { kinds: Record<string, Account
           .map(([key, value]) => [key, kind.fields.find((field) => field.name === key)?.type === "number" ? Number(value) : value]),
       );
 
-      await api("/accounts", { method: "POST", json: { name, kind: kindName, preset: preset || null, config: typed, secret: secret || null } });
+      // A provider's own settings go as the provider: what the form did not show is its.
+      const own = preset ? Object.fromEntries(Object.entries(typed).filter(([key]) => !kind.fields.find((f) => f.name === key)?.by_preset)) : typed;
+
+      await api("/accounts", { method: "POST", json: { name, kind: kindName, preset: preset || null, config: own, secret: secret || null } });
       await queryClient.invalidateQueries({ queryKey: keys.accounts });
       onDone();
     });
@@ -133,40 +162,34 @@ function AccountForm({ kinds, account, onDone }: { kinds: Record<string, Account
 
   return (
     <div className="flex flex-col gap-2 rounded-lg border border-dashed p-3">
-      <div className="grid gap-2 sm:grid-cols-2">
-        <Labeled title="Вид">
-          <select
-            className={selectClass}
-            value={kindName}
-            onChange={(e) => (setKindName(e.target.value), setPreset(""), setConfig({}))}
-            disabled={account !== undefined}
-          >
-            {Object.entries(kinds).map(([key, item]) => (
-              <option key={key} value={key}>
-                {item.title}
+      <Labeled title="Вид">
+        <select
+          className={selectClass}
+          value={`${kindName}|${preset}`}
+          onChange={(e) => {
+            const [nextKind, nextPreset] = e.target.value.split("|");
+            // Another kind starts afresh; another provider of the same kind keeps the address.
+            if (nextKind !== kindName) setConfig({});
+            setKindName(nextKind);
+            setPreset(nextPreset ?? "");
+          }}
+          disabled={account !== undefined && options.filter((option) => option.kind === account.kind).length < 2}
+        >
+          {options
+            .filter((option) => !account || option.kind === account.kind)
+            .map((option) => (
+              <option key={`${option.kind}|${option.preset}`} value={`${option.kind}|${option.preset}`}>
+                {option.title}
               </option>
             ))}
-          </select>
-        </Labeled>
-        {!account && Object.keys(kind.presets).length > 0 && (
-          <Labeled title="Провайдер">
-            <select className={selectClass} value={preset} onChange={(e) => setPreset(e.target.value)}>
-              <option value="">свои настройки</option>
-              {Object.keys(kind.presets).map((key) => (
-                <option key={key} value={key}>
-                  {key}
-                </option>
-              ))}
-            </select>
-          </Labeled>
-        )}
-      </div>
+        </select>
+      </Labeled>
 
       <Labeled title={account ? "Имя аккаунта — не меняется: по нему его называют задачи" : "Имя аккаунта (латиница, цифры, _ и -) — по нему его называют задачи"}>
         <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="work" disabled={account !== undefined} />
       </Labeled>
 
-      {kind.fields.map((field) => {
+      {kind.fields.filter((field) => !(preset && field.by_preset)).map((field) => {
         const fromPreset = presetValues[field.name];
         const empty = fromPreset !== undefined ? `как у провайдера (${String(fromPreset)})` : field.default ? `по умолчанию (${field.default})` : "по умолчанию";
         const title = `${field.title}${field.required ? " *" : ""}${field.hint ? ` — ${field.hint}` : ""}`;

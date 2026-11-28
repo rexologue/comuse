@@ -4,6 +4,7 @@ import { dateTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { Cards } from "@/task/Cards";
 import { DraftActions } from "@/task/DraftActions";
+import { StepSettings } from "@/task/TaskSettings";
 import { VERSION_STATUS } from "@/task/labels";
 
 const CREATED_BY: Record<string, string> = { compile: "собрана в чате", patch: "правка словами", manual: "правка вручную" };
@@ -53,7 +54,8 @@ export function VersionView({ taskId, versionId }: { taskId: string; versionId: 
 
       <section className="flex flex-col gap-2">
         <h3 className="text-xs font-medium tracking-wide text-muted-foreground uppercase">Сценарий</h3>
-        <Cards cards={v.cards} />
+        {/* A draft's steps take their own settings before it is approved (a new letter: drafts or send at once). */}
+        <Cards cards={v.cards} detail={v.status === "draft" ? (card) => <StepSettings taskId={taskId} step={card.id} /> : undefined} />
       </section>
     </div>
   );

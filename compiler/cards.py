@@ -43,39 +43,47 @@ def summarize(spec: TaskSpec) -> str:
 
 def renames(old: TaskSpec, new: TaskSpec) -> dict[str, str]:
     """{new id: old id} of the steps that are the same step under another id: gone from
-    the old version, new in the new one, in the same place (the same loop, or the top)
-    and running the same tool. When several such steps are there, the one with the same
-    arguments, else the one at the same position among them; a step it cannot tell
-    stays new — the diff then shows it removed and added."""
+    the old version, new in the new one, in the same place (the same loop — under its
+    old id if it was renamed too — or the top), running the same tool with the same
+    arguments (a loop: over the same list), and the only such one. A step with other
+    arguments is another step, though it stands where one was removed: a letter to a new
+    address must not inherit «send directly» from the one it replaced. One it cannot tell
+    stays new — the diff then shows it removed and added, and says what settings go."""
     old_ids, new_ids = {s.id for s in old.all_steps()}, {s.id for s in new.all_steps()}
-    gone, added = _placed(old.steps, None, skip=new_ids), _placed(new.steps, None, skip=old_ids)
+    gone = _placed(old.steps, None, skip=new_ids, loops={})
 
     out: dict[str, str] = {}
-    for key, steps in added.items():
-        candidates = list(gone.get(key) or [])
+    # A renamed loop makes its steps' place known only once it is matched itself.
+    for _ in range(8):
+        found: dict[str, str] = {}
+        taken: set[str] = set()
 
-        for step in list(steps):
-            same = [c for c in candidates if c.args == step.args]
-            if len(same) == 1:
-                out[step.id] = same[0].id
-                candidates.remove(same[0])
-                steps.remove(step)
+        for key, steps in _placed(new.steps, None, skip=old_ids, loops=out).items():
+            for step in steps:
+                same = [c for c in gone.get(key) or [] if (c.args, c.foreach) == (step.args, step.foreach) and c.id not in taken]
+                if len(same) == 1 and sum((s.args, s.foreach) == (step.args, step.foreach) for s in steps) == 1:
+                    found[step.id] = same[0].id
+                    taken.add(same[0].id)
 
-        if len(steps) == len(candidates):
-            out.update({step.id: candidate.id for step, candidate in zip(steps, candidates)})
+        if found == out:
+            break
+        out = found
 
     return out
 
 
-def _placed(steps: list[Step], parent: str | None, *, skip: set[str]) -> dict[tuple[str | None, str | None], list[Step]]:
-    """{(loop id, tool): [steps]}, in order, of the steps whose id is not in `skip`."""
+def _placed(
+    steps: list[Step], parent: str | None, *, skip: set[str], loops: dict[str, str],
+) -> dict[tuple[str | None, str | None], list[Step]]:
+    """{(loop id, tool): [steps]}, in order, of the steps whose id is not in `skip`; a
+    loop's id as `loops` maps it ({new id: old id} of the renamed ones)."""
     out: dict[tuple[str | None, str | None], list[Step]] = {}
 
     for step in steps:
         if step.id not in skip:
             out.setdefault((parent, step.tool), []).append(step)
 
-        for key, inner in _placed(step.steps or [], step.id, skip=skip).items():
+        for key, inner in _placed(step.steps or [], loops.get(step.id, step.id), skip=skip, loops=loops).items():
             out.setdefault(key, []).extend(inner)
 
     return out
@@ -86,7 +94,7 @@ def diff_specs(
     new: TaskSpec,
     catalog: dict[str, dict[str, Any]],
     tools: list[dict[str, Any]] = (),
-    lost: list[str] = (),
+    notes: list[str] = (),
 ) -> dict[str, Any]:
     """What changes for the user between two versions, as before/after lines; `tools`:
     the tools whose definition changed between them (common/tools/definition.py)."""
@@ -141,9 +149,9 @@ def diff_specs(
     for item in tools:
         changes.append({"kind": "tool", "tool": item["tool"], "fields": item["fields"]})
 
-    # The user's own step settings the new version leaves behind: a step that sent to
-    # drafts would run on the task's value, maybe sending straight away.
-    for text in lost:
+    # What the new version does to the steps' settings (task_settings.notes): an own value
+    # left behind, a new step that will send at once.
+    for text in notes:
         changes.append({"kind": "settings", "text": text})
 
     return {"changes": changes, "lines": [_line(c) for c in changes]}
@@ -315,7 +323,7 @@ def _line(change: dict[str, Any]) -> str:
         return f"~ шаг «{change['card']}» переименован: {change['before']} → {change['after']} (его настройки остаются)"
 
     if kind == "settings":
-        return f"− {change['text']}"
+        return change["text"]
 
     labels = {"trigger": "расписание", "order": "порядок шагов", "variables": "переменные", "description": "описание"}
 

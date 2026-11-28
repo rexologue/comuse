@@ -75,8 +75,8 @@ class ToolRegistry:
 
         if upstream.group in self.upstreams:
             old = self.upstreams.pop(upstream.group)
-            for leftover in [old] if fresh else upstream.adopt(old):
-                await leftover.stop()
+            for leftover, gently in [(old, False)] if fresh else upstream.adopt(old):
+                await (leftover.retire() if gently else leftover.stop())
 
         self.upstreams[upstream.group] = upstream
         self.load()

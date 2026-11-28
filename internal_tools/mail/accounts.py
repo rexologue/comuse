@@ -7,7 +7,7 @@ from typing import Any
 from common.tools import Credential, ToolContext, ToolError
 from common.tools.accounts import AccountField, AccountKind, account_kind
 from internal_tools.mail.adapters import imap_smtp
-from internal_tools.mail.adapters.presets import PRESETS
+from internal_tools.mail.adapters.presets import PRESET_TITLES, PRESETS
 from internal_tools.mail.addresses import check_mask, matches
 
 
@@ -44,21 +44,19 @@ account_kind(
         title="Почта IMAP/SMTP",
         fields=(
             AccountField("email", "Адрес почты", required=True),
-            AccountField("username", "Логин", hint="если не совпадает с адресом", default="адрес почты"),
-            AccountField("imap_host", "Сервер IMAP", hint="заполняется пресетом"),
-            AccountField("imap_port", "Порт IMAP", type="number", default="993 при ssl, иначе 143"),
-            AccountField("imap_security", "Защита IMAP", type="choice", choices=("ssl", "starttls", "none"), default="ssl"),
+            # The server's: a provider sets them, only one's own server asks.
+            AccountField("username", "Логин", hint="если не совпадает с адресом", default="адрес почты", by_preset=True),
+            AccountField("imap_host", "Сервер IMAP", by_preset=True),
+            AccountField("imap_port", "Порт IMAP", type="number", default="993 при ssl, иначе 143", by_preset=True),
+            AccountField("imap_security", "Защита IMAP", type="choice", choices=("ssl", "starttls", "none"), default="ssl", by_preset=True),
+            AccountField("smtp_host", "Сервер SMTP", by_preset=True),
+            AccountField("smtp_port", "Порт SMTP", type="number", default="465 при ssl, 587 при starttls, 25 без защиты", by_preset=True),
             AccountField(
-                "security", "Защита IMAP и SMTP сразу", type="choice", choices=("ssl", "starttls", "none"),
-                hint="если у обоих одна; своя у каждого — imap_security, smtp_security",
+                "smtp_security", "Защита SMTP", type="choice", choices=("ssl", "starttls", "none"), default="ssl на порту 465, иначе starttls",
+                by_preset=True,
             ),
-            AccountField("smtp_host", "Сервер SMTP", hint="заполняется пресетом"),
-            AccountField("smtp_port", "Порт SMTP", type="number", default="465 при ssl, 587 при starttls, 25 без защиты"),
-            AccountField(
-                "smtp_security", "Защита SMTP", type="choice", choices=("ssl", "starttls", "none"), default="ssl на порту 465, иначе starttls"
-            ),
-            AccountField("drafts_folder", "Папка черновиков", hint="если не находится сама"),
-            AccountField("sent_folder", "Папка отправленных", hint="если не находится сама"),
+            AccountField("drafts_folder", "Папка черновиков", hint="если не находится сама", by_preset=True),
+            AccountField("sent_folder", "Папка отправленных", hint="если не находится сама", by_preset=True),
             AccountField(
                 "allowed_recipients",
                 "Кому можно писать",
@@ -71,10 +69,15 @@ account_kind(
                 choices=("yes", "no"),
                 hint="no — если сервер сам сохраняет отправленное (Gmail, Outlook)",
                 default="yes",
+                by_preset=True,
             ),
+            # Older accounts' one setting for both, kept so they still read; the form
+            # asks for each.
+            AccountField("security", "Защита IMAP и SMTP сразу", type="choice", choices=("ssl", "starttls", "none"), by_preset=True),
         ),
         secret_title="Пароль приложения",
         presets=PRESETS,
+        preset_titles=PRESET_TITLES,
         prepare=_prepare,
         check=imap_smtp.check,
     )

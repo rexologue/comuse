@@ -23,6 +23,8 @@ class AccountField:
     hint: str = ""
     # What an empty value means, for the user ("ssl", "993 for ssl, else 143").
     default: str = ""
+    # A provider (a preset) sets it: a form asks for it only for one's own server.
+    by_preset: bool = False
 
     def manifest(self) -> dict[str, Any]:
         return {
@@ -33,6 +35,7 @@ class AccountField:
             "choices": list(self.choices),
             "hint": self.hint,
             "default": self.default,
+            "by_preset": self.by_preset,
         }
 
 
@@ -46,6 +49,8 @@ class AccountKind:
     secret_title: str = "Пароль"
     # Settings for known providers, merged under the user's own config.
     presets: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # How a form names each preset («Почта Gmail»); one not here is named by its key.
+    preset_titles: dict[str, str] = field(default_factory=dict)
     # Completes and checks the settings; raises ValueError with a message for the user.
     prepare: Callable[[dict[str, Any]], dict[str, Any]] = lambda config: config
     # Tries to log in (blocking); raises on failure.

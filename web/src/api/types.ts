@@ -42,8 +42,9 @@ export type ChatMessage = {
   created_at: string;
 };
 
-// ok | error | needs_approval (waits for the user) | confirmed (ran after their yes)
-export type TraceStatus = "ok" | "error" | "needs_approval" | "confirmed";
+// ok | error | needs_approval (waits for the user) | confirmed (ran after their yes) |
+// declined (refused, or asked too long ago: not run)
+export type TraceStatus = "ok" | "error" | "needs_approval" | "confirmed" | "declined";
 
 export type TraceItem = {
   id: number;
@@ -265,8 +266,17 @@ export type AccountFieldSpec = {
   hint: string;
   // What an empty value means ("ssl"), or "".
   default: string;
+  // A provider (preset) sets it: asked only for one's own server.
+  by_preset: boolean;
 };
 
-export type AccountKindSpec = { title: string; fields: AccountFieldSpec[]; secret_title: string; presets: Record<string, Record<string, unknown>> };
+export type AccountKindSpec = {
+  title: string;
+  fields: AccountFieldSpec[];
+  secret_title: string;
+  presets: Record<string, Record<string, unknown>>;
+  // How the form names each preset («Почта Gmail»).
+  preset_titles: Record<string, string>;
+};
 
 export type ServiceStatus = Record<string, { url: string | null; last_seen: string | null }>;

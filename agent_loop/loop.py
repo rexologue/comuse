@@ -37,13 +37,28 @@ _SHORT_REPLY_CHARS = 80
 # An answer that starts with a no is not a yes, whatever the model makes of it. Whether
 # the rest of it takes the no back («не вопрос, давай», «нет, только первое») is not
 # left to the model either: the user is asked again, about this action by name.
-_NO_WORDS = {"нет", "не", "неа", "ни", "отмена", "отменить", "отмени", "отменяй", "стоп", "no", "nope", "cancel", "stop"}
+# How many of the user's messages after a question may still answer it: «нет, только
+# первое» → «отправить первое?» → «да», or a «да, делай то» after a couple of long
+# messages. Older, the «да» is about something else.
+_ANSWER_WITHIN = 3
+
+_NO_WORDS = {
+    "нет", "не", "неа", "ни", "отмена", "отменить", "отмени", "отменяй", "стоп", "стой", "стойте", "погоди", "подожди",
+    "подождите", "отбой", "хватит", "no", "nope", "cancel", "stop", "wait",
+}
+
+# Plain no's that start otherwise: «да нет, спасибо», «я передумал», «лучше не надо».
+_NO_SAYINGS = re.compile(
+    r"^\W*(да\s+нет|я\s+передумал\w*|передумал\w*|давай(те)?\s+не\s+будем|лучше\s+не\s+(надо|стоит)|пожалуй,?\s+нет|"
+    r"конечно,?\s+нет|никак\s+нет)\b"
+)
 
 # What a plain no may carry besides the no itself: «Нет, не надо», «да нет, спасибо»,
 # «ни в коем случае».
 _NO_FILLER = _NO_WORDS | {
     "надо", "нужно", "стоит", "сейчас", "пока", "спасибо", "ну", "да", "же", "уж", "в", "коем", "случае",
-    "никак", "никогда", "пожалуйста", "лучше", "это", "этого", "так", "not", "thanks", "now",
+    "никак", "никогда", "пожалуйста", "лучше", "это", "этого", "так", "not", "thanks", "now", "я", "передумал",
+    "передумала", "давай", "давайте", "будем", "пожалуй", "конечно",
 }
 
 # Yeses that start with a no.
@@ -255,7 +270,7 @@ class AgentLoop:
 
         while True:
             messages = [{"role": "system", "content": system_prompt(datetime.now().astimezone(), collect(manifests, "agent"))}]
-            messages += history.llm_history(session_id, chars) + extra
+            messages += history.llm_history(session_id, chars, within=_ANSWER_WITHIN, refused=lambda text: _no_reading(text) == "refused") + extra
 
             try:
                 return await self._complete(messages, tools)
@@ -413,6 +428,20 @@ class AgentLoop:
                 "error": "Пользователь ещё не ответил. Опиши ему действие, закончи ответ и дождись его «да».",
             }
 
+        # A question several answers back is not what a «да» now is about: the action was
+        # refused or forgotten meanwhile (a no the model read itself closes nothing). It is
+        # closed, and asked again if it is still wanted.
+        if history.user_replies_after(session_id, event.message_id) > _ANSWER_WITHIN:
+            output = {
+                "status": "error",
+                "error": (
+                    "Вопрос об этом действии задан давно, ответ пользователя был не на него: действие не выполнено и "
+                    "закрыто. Если пользователь хочет его сейчас — вызови команду заново, чтобы спросить."
+                ),
+            }
+            history.update_trace(event.id, status="declined", result=output)
+            return output
+
         # Whether the answer is a yes is the model's reading; one that starts with a no is
         # not left to it.
         match _no_reading(reply):
@@ -487,15 +516,19 @@ def _no_reading(reply: str) -> str | None:
     if _YES_SAYINGS.match(text):
         return None
 
-    words = re.findall(r"\w+", text)
-    if not words or words[0] not in _NO_WORDS:
+    # «нееет» is «нет».
+    words = [re.sub(r"(\w)\1+", r"\1", word) for word in re.findall(r"\w+", text)]
+    if not words or (words[0] not in _NO_WORDS and not _NO_SAYINGS.match(text)):
         return None
 
     if all(word in _NO_FILLER for word in words):
         return "refused"
 
-    first = re.split(r"[^\w\s]", text.lstrip(" \t\n.,!?-—"), maxsplit=1)[0].split()[:2]
-    if _NO_IMPERATIVE.match(" ".join(first)) and first[-1] not in _GO_ON:
+    # «не отправляй пока» — a no to the action; «не трогай файл, отправь письмо» says
+    # more than one thing, and is asked again.
+    clauses = [part for part in re.split(r"[,;.!?]|\s(?:а|но)\s", text) if part.strip()]
+    first = clauses[0].split()[:2] if clauses else []
+    if len(clauses) == 1 and _NO_IMPERATIVE.match(" ".join(first)) and first[-1] not in _GO_ON:
         return "refused"
 
     return "unclear"

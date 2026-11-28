@@ -28,7 +28,7 @@ from common.settings import StorageSettings
 from common.storage.db import session
 from common.storage.models import Account, Plugin
 from common.tools import Credential, ToolContext, ToolError
-from common.tools.accounts import AccountField, AccountKind, account_kind, drop_account_kind
+from common.tools.accounts import AccountField, AccountKind, account_kind, drop_account_kind, get_account_kind
 from executor.plugins import deps, store
 from executor.plugins.folder import files_hash
 from executor.plugins.manifest import PluginManifest, account_env
@@ -144,6 +144,14 @@ class Plugins:
         self.errors = registry.unavailable
         # The account kind each plugin declared, by plugin.
         self._kinds: dict[str, str] = {}
+        # One start, stop or account change of a plugin at a time: two at once each took
+        # the other's servers over, and processes holding deleted accounts' secrets went
+        # on with nothing tracking them.
+        self._locks: dict[str, asyncio.Lock] = {}
+
+
+    def _lock(self, name: str) -> asyncio.Lock:
+        return self._locks.setdefault(name, asyncio.Lock())
 
 
     async def start_all(self) -> None:
@@ -169,9 +177,14 @@ class Plugins:
     async def start(self, name: str, *, fresh: bool = False) -> None:
         """Start (or restart) the plugin's approved code; a failure is kept, not raised.
         `fresh`: every process of it anew, its accounts' too."""
+        async with self._lock(name):
+            await self._start(name, fresh=fresh)
+
+
+    async def _start(self, name: str, *, fresh: bool = False) -> None:
         row = store.row(name, "current")
         if row is None:
-            await self.stop(name)
+            await self._stop(name)
             return
 
         # Its account kind first: accounts of it can be made even before its server runs.
@@ -190,6 +203,11 @@ class Plugins:
 
 
     async def stop(self, name: str, why: str = "") -> None:
+        async with self._lock(name):
+            await self._stop(name, why)
+
+
+    async def _stop(self, name: str, why: str = "") -> None:
         self.errors.pop(name, None)
         await self.registry.disconnect(name, why)
 
@@ -207,13 +225,14 @@ class Plugins:
             if manifest.account is None or manifest.account.kind != kind:
                 continue
 
-            running = self.registry.upstreams.get(row.name)
-            if running is not None and name is not None:
-                await running.drop_account(name, f"аккаунт «{name}» изменён или удалён")
+            async with self._lock(row.name):
+                running = self.registry.upstreams.get(row.name)
+                if running is not None and name is not None:
+                    await running.drop_account(name, f"аккаунт «{name}» изменён или удалён")
 
-            first = self.first_account(kind) if self.first_account else None
-            if running is None or running.account_key != account_key(manifest, first):
-                await self.start(row.name)
+                first = self.first_account(kind) if self.first_account else None
+                if running is None or running.account_key != account_key(manifest, first):
+                    await self._start(row.name)
 
 
     def offer_kind(self, name: str) -> None:
@@ -270,7 +289,12 @@ async def check_draft(storage: StorageSettings, name: str, first_account: FirstA
     if row is None:
         raise ToolError(f"У плагина «{name}» нет черновика")
 
-    upstream = await asyncio.to_thread(upstream_of, storage, row, first_account)
+    # Code not approved yet gets an account only of the kind it brings itself — accounts
+    # the person made to try this very draft; never another plugin's, never a mailbox.
+    spec = PluginManifest.model_validate(row.manifest).account
+    registered = get_account_kind(spec.kind) if spec is not None else None
+    own = spec is not None and spec.fields is not None and registered is not None and registered.owner == name
+    upstream = await asyncio.to_thread(upstream_of, storage, row, first_account if own else None)
 
     try:
         await upstream.start()

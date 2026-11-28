@@ -64,7 +64,7 @@ async def put_draft(name: str, body: Draft, request: Request):
 
     # A kind of an earlier draft this one no longer has (renamed, dropped): its accounts
     # go, or the next plugin taking the kind would get them, secrets and all.
-    return {**view, "accounts_deleted": _drop_accounts(before - _own_kinds(name), request.app.state.secrets)}
+    return {**view, "accounts_deleted": await _drop_accounts(before - _own_kinds(name), request)}
 
 
 @router.delete("/plugins/{name}/draft", summary="Throw the draft away")
@@ -75,7 +75,7 @@ async def delete_draft(name: str, request: Request):
 
     # A never-approved plugin's draft gone: nothing of the plugin is left to remove later,
     # so the accounts of its kind go now.
-    return {"status": "deleted", "accounts_deleted": _drop_accounts(before - _own_kinds(name), request.app.state.secrets)}
+    return {"status": "deleted", "accounts_deleted": await _drop_accounts(before - _own_kinds(name), request)}
 
 
 @router.post("/plugins/{name}/draft/check", summary="Run the draft's server once to see its tools (asked by the person)")
@@ -94,7 +94,7 @@ async def approve(name: str, body: Approval, request: Request):
     await request.app.state.plugins.start(name)
 
     # A kind the new code no longer has (renamed, dropped): its accounts go as on removal.
-    gone = _drop_accounts(before - _own_kinds(name, ("current",)), request.app.state.secrets)
+    gone = await _drop_accounts(before - _own_kinds(name, ("current",)), request)
 
     return {**view, **await request.app.state.plugins.state(name), "accounts_deleted": gone}
 
@@ -117,21 +117,25 @@ async def remove(name: str, request: Request):
     await request.app.state.plugins.stop(name, "плагин удалён")
     await _call(store.remove, request.app.state.settings.storage, name)
 
-    return {"status": "deleted", "accounts_deleted": _drop_accounts(kinds, request.app.state.secrets)}
+    return {"status": "deleted", "accounts_deleted": await _drop_accounts(kinds, request)}
 
 
-def _drop_accounts(kinds: set[str], secrets) -> list[str]:
+async def _drop_accounts(kinds: set[str], request: Request) -> list[str]:
     """Accounts of a kind only this plugin had: their secrets are for nothing now, and a
-    plugin made later with the same kind must not inherit them."""
+    plugin made later with the same kind must not inherit them. A process that holds one
+    in its environment stops with it."""
     with session() as db:
         accounts = db.query(Account).filter(Account.kind.in_(kinds)).all() if kinds else []
-        names = sorted(account.name for account in accounts)
+        gone = sorted((account.kind, account.name) for account in accounts)
         for account in accounts:
-            secrets.delete(account.secret_ref)
+            request.app.state.secrets.delete(account.secret_ref)
             db.delete(account)
         db.commit()
 
-    return names
+    for kind, name in gone:
+        await request.app.state.plugins.account_changed(kind, name)
+
+    return [name for _, name in gone]
 
 
 def _own_kinds(name: str, rows: tuple[str, ...] = ("current", "draft")) -> set[str]:

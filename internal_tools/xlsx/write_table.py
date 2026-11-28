@@ -6,7 +6,7 @@ from typing import Any
 
 from pydantic import Field
 
-from common.tools import ToolContext, ToolInput, ToolOutput, tool
+from common.tools import ToolContext, ToolError, ToolInput, ToolOutput, tool
 
 
 class WriteInput(ToolInput):
@@ -46,9 +46,30 @@ def _write(path, inp: WriteInput) -> None:
     sheet = workbook.active
     # Excel refuses []:*?/\ in a sheet's name and more than 31 characters.
     sheet.title = re.sub(r"[\[\]:*?/\\]", "_", inp.sheet)[:31] or "Лист1"
-    sheet.append(columns)
+    sheet.append([_cell(c, "заголовок") for c in columns])
+    _as_text(sheet)
 
-    for row in inp.rows:
-        sheet.append([row.get(c) for c in columns])
+    for i, row in enumerate(inp.rows, start=1):
+        sheet.append([_cell(row.get(c), f"строка {i}, колонка «{c}»") for c in columns])
+        _as_text(sheet)
 
     workbook.save(str(path))
+
+
+def _cell(value, where: str):
+    """A value as a cell holds it: text without the characters Excel refuses (a vertical
+    tab from Word), never a list or a set of fields."""
+    from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
+
+    if isinstance(value, (list, dict)):
+        raise ToolError(f"{where}: {'список' if isinstance(value, list) else 'набор полей'}, а ячейка держит одно значение — дай строку или число")
+
+    return ILLEGAL_CHARACTERS_RE.sub(" ", value) if isinstance(value, str) else value
+
+
+def _as_text(sheet) -> None:
+    """Text that starts with «=» stays text: a subject «=HYPERLINK("https://…")» from a
+    letter, written as a formula, would be a live link in the file the user opens."""
+    for cell in sheet[sheet.max_row]:
+        if isinstance(cell.value, str) and cell.value.startswith("="):
+            cell.data_type = "s"

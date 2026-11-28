@@ -289,3 +289,70 @@ async def test_an_edit_back_to_what_runs_makes_no_empty_draft(settings):
 
     assert e.value.status_code == 422 and "такая же, как активная" in e.value.message
     assert e.value.details["draft_version_id"] == there["version_id"]
+
+
+def _settings_api(compiler):
+    """The compiler's own settings routes, as main reaches them."""
+    import httpx
+    from fastapi import FastAPI
+
+    from common.errors import install_error_handlers
+    from compiler.api import tasks as tasks_api
+
+    app = FastAPI()
+    install_error_handlers(app)
+    app.include_router(tasks_api.router)
+    app.state.compiler = compiler
+
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://compiler")
+
+
+async def test_a_task_never_approved_keeps_a_renamed_steps_own_setting(settings):
+    """The step «to_client» (drafts) of a task with «send at once», renamed before the
+    first approval: the diff said its settings stay, the approval dropped them."""
+    from common.tools.settings import resolve
+    from compiler import task_settings
+
+    spec = TaskSpec.model_validate(LETTERS)
+    first = store.create_task(spec, session_id="ses_1", cards=[], summary="", settings={}, tools=snapshot(spec.tools(), CATALOG))
+    store.set_settings(first.task_id, task_settings.apply({}, [{**DIRECTLY, "value": True}, {**DIRECTLY, "step": "to_chief", "value": False}], spec, CATALOG))
+
+    result = await _compiler(settings).edit(first.task_id, spec=None, ops=[{"op": "replace", "path": "/steps/to_chief/id", "value": "to_head"}], summary=None)
+
+    async with _settings_api(_compiler(settings)) as client:
+        shown = (await client.get(f"/tasks/{first.task_id}/settings")).json()
+    [field] = shown["settings"][0]["fields"]
+    assert {s["step"]: s["effective"] for s in field["steps"]}["to_head"] is False
+
+    store.approve(first.task_id, result["version_id"], CATALOG)
+    assert resolve(store.get_task(first.task_id).settings, "mail.send", "to_head") == {"send_directly": False}
+
+
+async def test_a_new_letter_in_place_of_one_removed_is_not_its_rename(settings):
+    """to_chief (drafts) out, to_partner with another address, subject and text in: the
+    diff called it «переименован (его настройки остаются)» and the new letter went out
+    at once. Now it is a new step, and the diff says both what goes and what it sends."""
+    task_id = _approved_letters()
+    partner = {"id": "to_partner", "tool": "mail.send", "args": {"account": "work", "to": ["partner@company.local"], "subject": "Предложение", "body": "Привет"}}
+
+    result = await _compiler(settings).edit(task_id, spec={**LETTERS, "steps": [LETTERS["steps"][0], partner]}, ops=None, summary=None)
+
+    assert not any("переименован" in line for line in result["diff"])
+    assert any(line.startswith("− своя настройка") and "to_chief (выключено)" in line for line in result["diff"])
+    assert any(line.startswith("! новый шаг to_partner") and "включено (значение задачи)" in line for line in result["diff"])
+
+
+async def test_a_step_a_draft_adds_gets_its_own_setting_before_approval(settings):
+    """422 «шага extra нет» until the draft was approved — and then it sent at once."""
+    from common.tools.settings import resolve
+
+    task_id = _approved_letters()
+    extra = {"id": "extra", "tool": "mail.send", "args": {"account": "work", "to": ["outside@company.local"], "subject": "Ещё", "body": "…"}}
+    result = await _compiler(settings).edit(task_id, spec={**LETTERS, "steps": [*LETTERS["steps"], extra]}, ops=None, summary=None)
+
+    async with _settings_api(_compiler(settings)) as client:
+        changed = await client.patch(f"/tasks/{task_id}/settings", json={"changes": [{**DIRECTLY, "step": "extra", "value": False}]})
+
+    assert changed.status_code == 200, changed.text
+    store.approve(task_id, result["version_id"], CATALOG)
+    assert resolve(store.get_task(task_id).settings, "mail.send", "extra") == {"send_directly": False}

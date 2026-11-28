@@ -336,3 +336,36 @@ async def test_a_killed_server_is_not_running(setup):
 
     state = await plugins.state("demo")
     assert state["running"] is False and "не отвечает" in state["error"]
+
+
+async def test_accounts_changed_at_once_leave_no_process_behind(setup, settings):
+    """Four accounts made and deleted in parallel: processes holding the deleted accounts'
+    secrets went on with nothing tracking them, until the executor restarted."""
+    import asyncio
+    import subprocess
+
+    runtime, plugins, account = setup
+    marker = str(settings.storage.plugins_dir)
+
+    def processes() -> int:
+        listing = subprocess.run(["ps", "-axo", "command"], capture_output=True, text=True).stdout
+        return sum(marker in line and "python" in line for line in listing.splitlines())
+
+    account("zz", host="z.test")
+    await plugins.account_changed("demo_kind")
+    alone = processes()
+
+    names = [f"aa{i}" for i in range(4)]
+    for name in names:
+        account(name, host=f"{name}.test")
+    # Each made account sorts first: each change starts the plugin anew, all at once.
+    await asyncio.gather(*(plugins.account_changed("demo_kind", name) for name in names), *(_whoami(runtime, name) for name in names))
+
+    with session() as db:
+        db.query(Account).filter(Account.name.in_(names)).delete()
+        db.commit()
+    await asyncio.gather(*(plugins.account_changed("demo_kind", name) for name in names))
+    await asyncio.sleep(1.5)
+
+    assert processes() == alone
+    assert (await _whoami(runtime, "zz")).status == "ok"

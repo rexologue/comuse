@@ -327,3 +327,23 @@ async def test_a_cell_that_is_not_a_number_is_named_with_its_file_and_row(settin
 
     with pytest.raises(ToolError, match="«Сумма» не число: файл `b.xlsx`, строка «Лилия»"):
         await aggregate(Input(inputs=["a.xlsx", "b.xlsx"], sum_columns=["Сумма"]), ctx)
+
+
+async def test_text_that_starts_with_equals_is_written_as_text(settings, env, tmp_path):
+    """A subject «=HYPERLINK("https://…","Открыть счёт")» became a live link in the file."""
+    import zipfile
+
+    from internal_tools.xlsx.write_table import WriteInput, write_table
+
+    ctx = ToolContext(mode="chat", settings=settings, paths=WorkspacePaths(env / "workspace", settings.storage.data_dir), session_id="ses_w")
+    rows = [{"Тема": '=HYPERLINK("https://example.com/x","Открыть счёт")', "Сумма": "=1+1", "Текст": "строка\x0bдругая"}]
+
+    out = await write_table(WriteInput(rows=rows, output_name="formulas.xlsx"), ctx)
+    path = ctx.read_path(out.path)
+
+    xml = zipfile.ZipFile(path).read("xl/worksheets/sheet1.xml").decode()
+    assert "<f>" not in xml
+    assert read_sheet(path)[1][0][:2] == ('=HYPERLINK("https://example.com/x","Открыть счёт")', "=1+1")
+
+    with pytest.raises(ToolError, match="набор полей"):
+        await write_table(WriteInput(rows=[{"x": {"a": 1}}], output_name="dict.xlsx"), ctx)

@@ -4,6 +4,14 @@ account's main one."""
 from __future__ import annotations
 
 
+# How the account form names them.
+PRESET_TITLES = {
+    "gmail": "Почта Gmail",
+    "yandex": "Яндекс Почта",
+    "mailru": "Почта Mail.ru",
+    "outlook": "Почта Outlook (Microsoft 365)",
+}
+
 PRESETS: dict[str, dict[str, object]] = {
     "gmail": {
         "imap_host": "imap.gmail.com",

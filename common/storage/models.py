@@ -87,7 +87,8 @@ class TraceEvent(Base):
     tool: Mapped[str] = mapped_column(String)
     args: Mapped[Any] = mapped_column(JSON, default=dict)
     result: Mapped[Any] = mapped_column(JSON, nullable=True)
-    # ok | error | needs_approval (waits for the user) | confirmed (ran after their yes)
+    # ok | error | needs_approval (waits for the user) | confirmed (ran after their yes) |
+    # declined (refused, or asked too long ago: not run, and never will be)
     status: Mapped[str] = mapped_column(String)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 

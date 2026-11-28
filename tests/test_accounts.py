@@ -155,3 +155,15 @@ async def test_checking_an_unknown_account_is_not_found(settings):
         await check_account("nope", _request(runtime=runtime))
 
     assert error.value.status_code == 404
+
+
+def test_a_form_names_the_mail_providers_and_asks_them_only_for_the_address():
+    """«Вид»: Почта Gmail, Яндекс Почта… — a provider sets the server's fields itself."""
+    from common.tools.accounts import get_account_kind
+
+    kind = get_account_kind("imap_smtp")
+    asked = [f.name for f in kind.fields if not f.by_preset]
+
+    assert kind.preset_titles["gmail"] == "Почта Gmail" and set(kind.preset_titles) == set(kind.presets)
+    assert asked == ["email", "allowed_recipients"]
+    assert all(key in {f.name for f in kind.fields if f.by_preset} for preset in kind.presets.values() for key in preset)

@@ -237,12 +237,14 @@ class Compiler:
         # between: a change built on an earlier one shows both.
         active = store.active_version(task_id) or base
         shown = TaskSpec.model_validate(active.spec)
-        current = store.get_task(task_id).settings or {}
-        lost = task_settings.lost(current, shown, spec, catalog)
+        saved = store.get_task(task_id).settings or {}
+        # A step this edit renames keeps its own values under the new id at once.
+        current = task_settings.carry(saved, renames(TaskSpec.model_validate(base.spec), spec))
+        notes = task_settings.notes(current, shown, spec, catalog)
         # What the new version would run on, as the user has the settings now: the chat
         # says it from this, not from what it was told when the task was made.
         settings = task_settings.sync(current, spec, catalog, renames(shown, spec))
-        diff = diff_specs(shown, spec, catalog, differences(active.tools, tools), lost)
+        diff = diff_specs(shown, spec, catalog, differences(active.tools, tools), notes)
 
         # A→B, then B→A: a draft the same as what runs, nothing in it to approve.
         if not diff["changes"] and active.id != base.id:
@@ -266,6 +268,8 @@ class Compiler:
             session_id=session_id,
             tools=tools,
         )
+        if current != saved:
+            store.set_settings(task_id, current)
 
         return {
             "task_id": task_id,
@@ -293,9 +297,9 @@ class Compiler:
         old, new, catalog = TaskSpec.model_validate(parent.spec), TaskSpec.model_validate(version.spec), await self.catalog()
 
         # The task's settings are as they are now: what a draft would leave of them.
-        lost = task_settings.lost(store.get_task(task_id).settings or {}, old, new, catalog) if parent is active else []
+        notes = task_settings.notes(store.get_task(task_id).settings or {}, old, new, catalog) if parent is active else []
 
-        return diff_specs(old, new, catalog, differences(parent.tools, version.tools), lost)
+        return diff_specs(old, new, catalog, differences(parent.tools, version.tools), notes)
 
 
     async def catalog(self, *, fresh: bool = False) -> dict[str, dict[str, Any]]:

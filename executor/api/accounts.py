@@ -44,7 +44,8 @@ async def list_accounts():
 async def list_kinds():
     return {
         "kinds": {
-            name: {"title": kind.title, "fields": [f.manifest() for f in kind.fields], "secret_title": kind.secret_title, "presets": kind.presets}
+            name: {"title": kind.title, "fields": [f.manifest() for f in kind.fields], "secret_title": kind.secret_title, "presets": kind.presets,
+                   "preset_titles": kind.preset_titles}
             for name, kind in account_kinds().items()
         }
     }

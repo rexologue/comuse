@@ -107,6 +107,8 @@ class Upstream:
         self._why = _RESTARTED
         # Its own account changed or went (drop_account): not one to keep serving it.
         self._account_gone = False
+        # Replaced by another server of the same account: stops after its last call.
+        self._retiring = False
 
 
     async def start(self) -> None:
@@ -143,26 +145,34 @@ class Upstream:
         self._accounts = {}
 
 
-    def adopt(self, old: Upstream) -> list[Upstream]:
+    def adopt(self, old: Upstream) -> list[tuple[Upstream, bool]]:
         """The same code started again (its catalog account changed): the other accounts'
         servers go on under it, their calls not cut — the old catalog server too, for
         the account it had, if that account is as it was (another one, made, sorts
-        first now). What is left to stop: the one this server now has, or the whole old
-        server when the code is another."""
+        first now). What is left: (server, whether it may finish its calls first) — the
+        one for the account this server now has, as it was (a call of it goes on), or the
+        whole old server when the code is another or its account changed (stopped now)."""
         if old.code_hash != self.code_hash:
-            return [old]
+            return [(old, False)]
 
         kept = {name: child for name, child in old._accounts.items() if child.account_key != self.account_key}
-        leftovers = [child for name, child in old._accounts.items() if name not in kept]
+        leftovers = [(child, True) for name, child in old._accounts.items() if name not in kept]
         old._accounts = {}
 
         if old.account_key and old.account_key != self.account_key and not old._account_gone:
             kept.setdefault(old.account_key.rsplit(":", 1)[0], old)
         else:
-            leftovers.append(old)
+            leftovers.append((old, old.account_key == self.account_key and not old._account_gone))
 
         self._accounts = kept
         return leftovers
+
+
+    async def retire(self) -> None:
+        """Not needed any more, but what it is doing is: stopped when its calls are done."""
+        self._retiring = True
+        if self._busy == 0:
+            await self.stop()
 
 
     async def drop_account(self, name: str, why: str) -> None:
@@ -270,6 +280,8 @@ class Upstream:
         finally:
             self._busy -= 1
             self._last_used = time.monotonic()
+            if self._retiring and self._busy == 0:
+                asyncio.create_task(self.stop())
 
 
     async def _call(self, name: str, arguments: dict[str, Any], meta: dict[str, Any] | None) -> types.CallToolResult:

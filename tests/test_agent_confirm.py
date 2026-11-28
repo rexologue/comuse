@@ -108,20 +108,52 @@ async def test_the_model_cannot_confirm_in_the_same_turn(settings):
 
 async def test_a_no_is_not_a_yes_whatever_the_model_makes_of_it(settings):
     loop = _loop()
-    session_id, message_id = _asking_turn()
 
-    asked = await loop._dispatch(session_id, message_id, _call("mail.send", SEND), {})
-
-    for answer in ("нет", "Нет, не надо", "не отправляй пока", "отмена", "стоп", "Нет.", "неа", "Ни в коем случае", "Не отправляйте!"):
+    for answer in (
+        "нет", "Нет, не надо", "не отправляй пока", "отмена", "стоп", "Нет.", "неа", "Ни в коем случае", "Не отправляйте!",
+        "да нет, спасибо", "стой", "отбой", "я передумал", "лучше не надо", "пожалуй, нет", "нееет",
+    ):
+        session_id, message_id = _asking_turn()
+        asked = await loop._dispatch(session_id, message_id, _call("mail.send", SEND), {})
         history.add_message(session_id, "user", answer)
         refused = await loop._confirm(session_id, {"action_id": asked["action_id"]})
-        assert refused["status"] == "error" and "отказался" in refused["error"]
+        assert refused["status"] == "error" and "отказался" in refused["error"], answer
 
     assert loop.main.executed == []
 
     # The latest answer decides: a yes after the no.
     history.add_message(session_id, "user", "ладно, отправляй")
     assert (await loop._confirm(session_id, {"action_id": asked["action_id"]}))["status"] == "ok"
+
+
+async def test_a_question_long_answered_by_other_things_is_closed(settings):
+    """Refused (the model read the no itself), then other talk, then «да» to something
+    else: the old action ran. Past three answers it is closed and never runs."""
+    loop = _loop()
+    session_id, message_id = _asking_turn()
+    asked = await loop._dispatch(session_id, message_id, _call("mail.send", SEND), {})
+
+    for text in ("ни в коем случае", "а сколько файлов в папке?", "т" * 100, "да"):
+        history.add_message(session_id, "user", text)
+
+    closed = await loop._confirm(session_id, {"action_id": asked["action_id"]})
+
+    assert closed["status"] == "error" and "закрыто" in closed["error"] and loop.main.executed == []
+    assert history.get_trace(asked["action_id"]).status == "declined"
+
+
+def test_a_refused_action_is_not_named_as_waiting(settings):
+    from agent_loop.loop import _no_reading
+
+    session_id, message_id = _asking_turn()
+    action = history.add_trace(session_id, message_id, "mail.send", SEND, {"preview": {"title": "Отправить письмо"}}, "needs_approval")
+    refused = lambda text: _no_reading(text) == "refused"  # noqa: E731
+
+    history.add_message(session_id, "user", "т" * 50)
+    assert [a for a, _ in history.pending_actions(session_id, refused=refused)] == [action]
+
+    history.add_message(session_id, "user", "отбой")
+    assert history.pending_actions(session_id, refused=refused) == []
 
 
 @pytest.mark.parametrize("answer", ["не вопрос, давай", "Не возражаю", "Нет проблем, отправляй", "не против"])

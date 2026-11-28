@@ -12,6 +12,7 @@ const STATUS = {
   confirmed: { icon: Check, className: "text-success", label: "выполнено после согласия" },
   error: { icon: X, className: "text-destructive", label: "ошибка" },
   needs_approval: { icon: CircleHelp, className: "text-amber-500", label: "ждёт вашего ответа" },
+  declined: { icon: X, className: "text-muted-foreground", label: "не выполнено: отказ или вопрос устарел" },
 } as const;
 
 export function ToolCalls({ items }: { items: TraceItem[] }) {

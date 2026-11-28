@@ -230,6 +230,10 @@ def approve(storage: StorageSettings, name: str, seen_hash: str) -> dict[str, An
         if files_hash(plugin_dir(storage, name, "draft")) != row.hash:
             raise ToolError("Файлы черновика изменились после сохранения: сохраните его заново и проверьте ещё раз")
 
+        # Checked again: since the draft was saved, another plugin may have taken its kind.
+        if problems := _kind_problems(name, PluginManifest.model_validate(row.manifest)):
+            raise ToolError("Плагин не одобрен:\n- " + "\n- ".join(problems))
+
         code.promote(storage.plugins_dir / name, storage.uv_cache_dir)
 
         with session() as db:
@@ -314,6 +318,35 @@ def view(storage: StorageSettings, name: str, which: Which, *, files: bool = Fal
 # CHECKS
 # -----------------------------
 
+def _kind_problems(name: str, manifest: PluginManifest) -> list[str]:
+    """Whose accounts the plugin gets. Its own kind (with fields): a name no other kind
+    has — taking one, it would get that kind's accounts, secrets and all. A kind without
+    fields: a built-in one (mailboxes), which the person sees named in what they approve —
+    not another plugin's, whose accounts were made for that plugin, nor one nobody has
+    yet, which would take whatever plugin brings it later."""
+    spec = manifest.account
+    if spec is None:
+        return []
+
+    known = get_account_kind(spec.kind)
+
+    if spec.fields is not None:
+        if known is not None and known.owner != name:
+            return [f"account.kind «{spec.kind}»: этот вид аккаунта уже есть; свой назовите иначе или уберите fields"]
+        return []
+
+    if known is None:
+        return [f"account.kind «{spec.kind}»: такого вида аккаунтов нет; свой объявите с fields"]
+
+    if known.owner is not None and known.owner != name:
+        return [
+            f"account.kind «{spec.kind}»: это вид плагина «{known.owner}» — его аккаунты с паролями получил бы этот "
+            "плагин; объявите свой вид (fields)"
+        ]
+
+    return []
+
+
 def _check(
     name: str, manifest: dict[str, Any], files: dict[str, str], requirements: list[str], taken_groups: Collection[str]
 ) -> PluginManifest:
@@ -331,10 +364,8 @@ def _check(
     except ValidationError as e:
         problems += [f"{MANIFEST}, {'.'.join(str(p) for p in err['loc']) or 'целиком'}: {err['msg']}" for err in e.errors()]
 
-    if checked is not None and checked.account is not None and checked.account.fields is not None:
-        known = get_account_kind(checked.account.kind)
-        if known is not None and known.owner != name:
-            problems.append(f"account.kind «{checked.account.kind}»: этот вид аккаунта уже есть; свой назовите иначе или уберите fields")
+    if checked is not None:
+        problems += _kind_problems(name, checked)
 
     if checked is not None and checked.tools is not None:
         for entry in checked.tools:
