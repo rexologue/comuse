@@ -244,6 +244,17 @@ class Compiler:
         settings = task_settings.sync(current, spec, catalog, renames(shown, spec))
         diff = diff_specs(shown, spec, catalog, differences(active.tools, tools), lost)
 
+        # A→B, then B→A: a draft the same as what runs, nothing in it to approve.
+        if not diff["changes"] and active.id != base.id:
+            raise ApiError(
+                status_code=422,
+                message=(
+                    f"После этой правки задача такая же, как активная версия: одобрять нечего. Черновик {base.id} "
+                    "с прежней правкой ждёт ответа — если он не нужен, отклоните его"
+                ),
+                details={"draft_version_id": base.id},
+            )
+
         version = store.add_version(
             task_id,
             spec,

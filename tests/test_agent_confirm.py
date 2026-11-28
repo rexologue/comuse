@@ -18,7 +18,10 @@ MANIFESTS = {name: spec.manifest() for name, spec in discover().items()}
 class FakeMain:
     def __init__(self):
         self.executed: list[dict[str, Any]] = []
+        self.checked: list[str] = []
         self.posted: list[str] = []
+        # What the executor's check of a call refuses (ExecContext.check), by tool.
+        self.refuse: dict[str, str] = {}
 
 
     async def post(self, path, json=None, **_):
@@ -27,6 +30,10 @@ class FakeMain:
 
 
     async def call_tool(self, tool, args, *, hash=None, context=None):
+        if (context or {}).get("check"):
+            self.checked.append(tool)
+            return {"status": "error", "error": self.refuse[tool]} if tool in self.refuse else {"status": "ok", "output": None}
+
         self.executed.append({"tool": tool, "args": args, "context": context})
         return {"status": "ok", "output": {"mode": "sent"}}
 
@@ -277,3 +284,31 @@ async def test_an_unknown_command_does_not_run(settings):
     # The cache is reloaded first: a command approved a moment ago is found and asked about.
     assert loop.catalog.reloads == 1
 
+
+
+async def test_the_user_can_take_back_dont_ask(settings):
+    """«С этого момента снова спрашивай» wrote the file without asking, and the chat made up a setting."""
+    loop = _loop()
+    session_id, message_id = _asking_turn("Разложи документы")
+
+    asked = await loop._dispatch(session_id, message_id, _call("fs.move", {"src": "a.pdf", "dst": "Счета/"}), {})
+    history.add_message(session_id, "user", "да, и больше не спрашивай")
+    await loop._confirm(session_id, {"action_id": asked["action_id"], "remember": True})
+
+    again = await loop._dispatch(session_id, message_id, {"id": "c2", "function": {"name": "action_ask_again", "arguments": '{"tool": "fs.move"}'}}, {})
+    assert again["output"]["ask_again"] == ["fs.move"]
+
+    moved = await loop._dispatch(session_id, message_id, _call("fs.move", {"src": "b.pdf", "dst": "Акты/"}), {})
+    assert moved["status"] == "needs_approval" and len(loop.main.executed) == 1
+
+
+async def test_what_the_call_would_be_refused_for_is_said_before_asking(settings):
+    """A recipient the mailbox may not write to: «Отправить?», and the refusal only after «да»."""
+    loop = _loop()
+    loop.main.refuse["mail.send"] = "С ящика «work» можно писать только *@company.local; не разрешены: x@evil.com"
+    session_id, message_id = _asking_turn()
+
+    result = await loop._dispatch(session_id, message_id, _call("mail.send", {**SEND, "to": ["x@evil.com"]}), {})
+
+    assert result["status"] == "error" and "не разрешены: x@evil.com" in result["error"]
+    assert loop.main.checked == ["mail.send"] and loop.main.executed == []

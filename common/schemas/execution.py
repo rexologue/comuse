@@ -19,6 +19,9 @@ class ExecContext(BaseModel):
     # common/tools/settings.py); what is not here takes the tool's default.
     tool_settings: dict[str, Any] = Field(default_factory=dict)
     dry_run: bool = False
+    # Only whether the call could run — arguments, paths, accounts, the tool's own check
+    # (ToolSpec.check) — nothing of it is done: the chat asks this before its question.
+    check: bool = False
 
 
 class ExecuteRequest(BaseModel):

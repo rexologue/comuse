@@ -77,6 +77,9 @@ class ToolSpec:
     input_model: type[ToolInput]
     output_model: type[BaseModel]
     fn: Callable[[Any, ToolContext], Awaitable[Any]]
+    # What would refuse the call whatever the user answers (a recipient the mailbox may
+    # not write to): raises ToolError, changes nothing. Asked before the chat's question.
+    check_fn: Callable[[Any, ToolContext], None] | None = None
 
     def parse(self, args: dict[str, Any]) -> BaseModel:
         """The arguments as the tool takes them (pydantic raises ValidationError)."""
@@ -85,6 +88,11 @@ class ToolSpec:
 
     async def prepare(self) -> None:
         """What a call needs before its timeout starts; nothing for a built-in tool."""
+
+
+    def check(self, inp: Any, ctx: ToolContext) -> None:
+        if self.check_fn is not None:
+            self.check_fn(inp, ctx)
 
 
     async def call(self, inp: BaseModel, ctx: ToolContext) -> Any:
@@ -139,6 +147,7 @@ def tool(
     core: bool = False,
     chat_only: bool = False,
     settings: type[ToolSettings] | None = None,
+    check: Callable[[Any, ToolContext], None] | None = None,
 ):
     """Register a tool. The function's first parameter annotation is its input model,
     its return annotation the output model; both become JSON schemas for the LLM."""
@@ -168,6 +177,7 @@ def tool(
             input_model=hints[params[0]],
             output_model=hints["return"],
             fn=fn,
+            check_fn=check,
         )
 
         if name in _REGISTRY and _REGISTRY[name].fn is not fn:

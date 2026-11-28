@@ -58,8 +58,9 @@ _NO_IMPERATIVE = re.compile(r"^(не|нет)\s+\w+(й|йте|и|ите|ь|ьте
 _GO_ON = {"забудь", "забудьте", "тяни", "тяните", "медли", "медлите", "переживай", "волнуйся", "бойся", "стесняйся"}
 
 _CUT = (
-    "Результат длиннее, чем помещается, и сокращён: помеченного «обрезано» ты не видел. Длинный текст читай "
-    "частями поменьше (max_chars), следующую — с того места, докуда видел."
+    "Результат длиннее, чем помещается, и сокращён: помеченного «обрезано» ты не видел, не говори, что прочитал "
+    "всё. Длинный текст или таблицу читай частями поменьше (max_chars, max_rows), следующую — с того места, "
+    "докуда видел (offset). Тот же вызов снова даст то же самое."
 )
 
 _MODEL_ATTEMPTS = 3
@@ -231,7 +232,7 @@ class AgentLoop:
 
     async def _offer(self, call: dict[str, Any], by_function: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
         name = call["function"]["name"]
-        if name in by_function or name in meta_tools.NAMES or name == "action_confirm":
+        if name in by_function or name in meta_tools.NAMES:
             return None
 
         manifest = (await self.catalog.manifests()).get(tool_name(name))
@@ -304,9 +305,12 @@ class AgentLoop:
         if name == "action_confirm":
             return await self._confirm(session_id, args)
 
+        if name == "action_ask_again":
+            return self._ask_again(session_id, args)
+
         if name in meta_tools.NAMES:
             if asking := meta_tools.manifest(name):
-                return self._ask_first(session_id, message_id, asking, args)
+                return await self._ask_first(session_id, message_id, asking, args)
 
             output = await meta_tools.call(self.main, session_id, name, args)
             history.add_trace(session_id, message_id, f"meta:{name}", args, output, output["status"])
@@ -331,7 +335,7 @@ class AgentLoop:
         # call waits in the trace until action_confirm. A command that does not say it is
         # harmless (confirm=False) asks, unless the user let this chat stop asking about it.
         if self._needs_asking(session_id, manifest):
-            return self._ask_first(session_id, message_id, manifest, args)
+            return await self._ask_first(session_id, message_id, manifest, args)
 
         output = await self._execute(session_id, tool, args)
         history.add_trace(session_id, message_id, tool, args, output, output["status"])
@@ -348,13 +352,22 @@ class AgentLoop:
         return confirm == "always" or manifest["name"] not in self._consent.get(session_id, set())
 
 
-    def _ask_first(self, session_id: str, message_id: int, manifest: dict[str, Any], args: dict[str, Any]) -> dict[str, Any]:
-        # A call that cannot run anyway is reported now, not after the user said yes.
+    async def _ask_first(self, session_id: str, message_id: int, manifest: dict[str, Any], args: dict[str, Any]) -> dict[str, Any]:
+        # A call that cannot run anyway is reported now, not after the user said yes: its
+        # arguments, and what the executor finds without running it (an unknown account,
+        # a path outside the workspace, a recipient the mailbox may not write to).
         problems = [e.message for e in Draft202012Validator(manifest["input_schema"]).iter_errors(args)]
         if problems:
             output = {"status": "error", "error": f"Неверные аргументы `{manifest['name']}`: {'; '.join(problems)}"}
             history.add_trace(session_id, message_id, manifest["name"], args, output, "error")
             return output
+
+        if not manifest["name"].startswith("meta:"):
+            checked = await self._execute(session_id, manifest["name"], args, check=True)
+            if checked["status"] != "ok":
+                output = {"status": "error", "error": checked.get("error") or "Вызов не прошёл проверку"}
+                history.add_trace(session_id, message_id, manifest["name"], args, output, "error")
+                return output
 
         output = {
             "status": "needs_approval",
@@ -441,9 +454,25 @@ class AgentLoop:
         return {**output, "note": note} if note else output
 
 
-    async def _execute(self, session_id: str, tool: str, args: dict[str, Any]) -> dict[str, Any]:
+    def _ask_again(self, session_id: str, args: dict[str, Any]) -> dict[str, Any]:
+        """«С этого момента снова спрашивай»: the chat's consents go, all or one command's.
+        Taking a consent back asks nothing: it only makes the chat ask more."""
+        consented = self._consent.get(session_id, set())
+        tool = args.get("tool")
+        dropped = sorted(consented if not tool else consented & {tool_name(tool)})
+        consented -= set(dropped)
+
+        if not dropped:
+            return {"status": "ok", "output": {"ask_again": [], "note": "Без вопроса в этом чате не выполнялась ни одна такая команда: и так спрашиваю"}}
+
+        return {"status": "ok", "output": {"ask_again": dropped, "note": "Перед этими командами снова спрашиваю"}}
+
+
+    async def _execute(self, session_id: str, tool: str, args: dict[str, Any], *, check: bool = False) -> dict[str, Any]:
+        """The call; `check` — only whether it could run (ExecContext.check), nothing done."""
+        context = {"mode": "chat", "session_id": session_id, **({"check": True} if check else {})}
         try:
-            response = await self.main.call_tool(tool, args, context={"mode": "chat", "session_id": session_id})
+            response = await self.main.call_tool(tool, args, context=context)
 
         except ApiError as e:
             return {"status": "error", "error": e.message}

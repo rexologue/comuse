@@ -317,3 +317,22 @@ async def test_a_restart_starts_every_accounts_server_anew(setup):
 
     assert (await _whoami(runtime, "alpha")).output["pid"] != alpha.output["pid"]
     assert (await _whoami(runtime, "beta")).output["pid"] != beta.output["pid"]
+
+
+async def test_a_killed_server_is_not_running(setup):
+    """GET /plugins said running: true for a process killed with kill -9."""
+    import asyncio
+    import os
+    import signal
+
+    runtime, plugins, account = setup
+    account("alpha", host="a.test")
+    await plugins.account_changed("demo_kind")
+    alpha = await _whoami(runtime, "alpha")
+    assert (await plugins.state("demo"))["running"] is True
+
+    os.kill(alpha.output["pid"], signal.SIGKILL)
+    await asyncio.sleep(0.3)
+
+    state = await plugins.state("demo")
+    assert state["running"] is False and "не отвечает" in state["error"]

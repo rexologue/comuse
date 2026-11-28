@@ -5,9 +5,10 @@ from typing import Any
 import jsonschema
 from pydantic import Field
 
+from common.errors import ApiError
 from common.tools import ToolContext, ToolError, ToolInput, ToolOutput, tool
 from internal_tools.llm.inputs import gather_text
-from internal_tools.llm.model import instruct
+from internal_tools.llm.model import instruct, unanswered
 
 
 class ExtractInput(ToolInput):
@@ -62,26 +63,34 @@ async def extract(inp: ExtractInput, ctx: ToolContext) -> ExtractOutput:
 
         # «null» as a string reaches the document as the word.
         if any(value.strip().lower() in ("null", "none") for value in _strings(data)):
-            raise ValueError("значение «null» строкой: чего в тексте нет — null без кавычек, если схема допускает, иначе пропусти поле")
+            raise ValueError(
+                "значение «null» строкой: чего в тексте нет — null без кавычек, если схема допускает, иначе пропусти поле. "
+                "Если поле обязательное и null схема не допускает, а в тексте его нет — извлечь его нельзя: в схеме "
+                "сделай его необязательным или допусти null"
+            )
 
         return data
 
-    data = await instruct(ctx).structured(
-        [
-            {
-                "role": "system",
-                "content": (
-                    "Извлекай данные точно по документам. Каждое поле — того типа, что в схеме: где число — число без "
-                    "единиц и пробелов, где строка — значение строкой, как в документе. Чего в документе нет — null, "
-                    "если схема это допускает, иначе пропусти поле. Не выдумывай отсутствующее."
-                ),
-            },
-            {"role": "user", "content": f"Задача: {inp.instruction}\n\nДанные:\n{text}"},
-        ],
-        schema=inp.output_schema,
-        name="extract",
-        validate=validate,
-    )
+    try:
+        data = await instruct(ctx).structured(
+            [
+                {
+                    "role": "system",
+                    "content": (
+                        "Извлекай данные точно по документам. Каждое поле — того типа, что в схеме: где число — число без "
+                        "единиц и пробелов, где строка — значение строкой, как в документе. Чего в документе нет — null, "
+                        "если схема это допускает, иначе пропусти поле. Не выдумывай отсутствующее."
+                    ),
+                },
+                {"role": "user", "content": f"Задача: {inp.instruction}\n\nДанные:\n{text}"},
+            ],
+            schema=inp.output_schema,
+            name="extract",
+            validate=validate,
+        )
+
+    except ApiError as e:
+        raise unanswered(e, "Данные не извлечены") from e
 
     return ExtractOutput(data=data)
 

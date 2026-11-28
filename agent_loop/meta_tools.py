@@ -82,6 +82,12 @@ DEFINITIONS: list[dict[str, Any]] = [
         },
         ["action_id"],
     ),
+    _fn(
+        "action_ask_again",
+        "Снова спрашивать перед командами, про которые пользователь раньше сказал «больше не спрашивай» в этом "
+        "чате. Вызывай, когда он сам просит снова спрашивать. Без tool — про все такие команды.",
+        {"tool": {"type": "string", "description": "Команда (например fs.write); не указана — все"}},
+    ),
 ]
 
 NAMES = {d["function"]["name"] for d in DEFINITIONS}
@@ -99,6 +105,7 @@ TITLES = {
     "task_control": "Пауза, возобновление или архив задачи",
     "run_status": "Состояние запуска",
     "action_confirm": "Выполнить после согласия",
+    "action_ask_again": "Снова спрашивать",
 }
 
 # What changes the user's tasks for real asks first, every time, like a command with

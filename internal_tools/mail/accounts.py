@@ -98,6 +98,12 @@ def check_recipients(account: Credential, *addresses: list[str]) -> None:
         raise ToolError(f"С ящика «{account.name}» можно писать только {', '.join(masks)}; не разрешены: {', '.join(refused)}")
 
 
+def recipients_check(inp: Any, ctx: ToolContext) -> None:
+    """The tools' check (ToolSpec.check): a letter its mailbox may not write is refused
+    before the chat asks «отправить?», not after the «да»."""
+    check_recipients(mailbox(ctx), inp.to, inp.cc, inp.bcc)
+
+
 def mailbox(ctx: ToolContext) -> Credential:
     """The tool's `account` argument, which must be a mailbox."""
     credential = ctx.credential("account")

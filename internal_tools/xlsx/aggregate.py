@@ -66,6 +66,7 @@ async def aggregate(inp: Input, ctx: ToolContext) -> Output:
     wanted = [*inp.sum_columns, *([inp.group_by] if inp.group_by else [])]
     rows: list[dict[str, Any]] = []
     skipped = 0
+    sources: list[tuple[str, list[dict[str, Any]]]] = []
 
     for path in paths:
         if not path.is_file():
@@ -82,6 +83,7 @@ async def aggregate(inp: Input, ctx: ToolContext) -> Output:
         kept = _without_totals(file_rows, inp.group_by, inp.sum_columns)
         skipped += len(file_rows) - len(kept)
         rows += kept
+        sources.append((ctx.to_ref(path), kept))
 
     # The first row all text where numbers are summed: the header is likely lower down.
     if rows and inp.sum_columns and all(_is_text(rows[0].get(c)) for c in inp.sum_columns):
@@ -89,6 +91,17 @@ async def aggregate(inp: Input, ctx: ToolContext) -> Output:
             f"В первой строке под заголовками в {inp.sum_columns} не числа: {[rows[0].get(c) for c in inp.sum_columns]}. "
             "Если над таблицей есть название, укажи header_row — номер строки с заголовками"
         )
+
+    # A cell that is not a number, named where it is: with several files «'Q3' не число»
+    # does not say which.
+    for ref, file_rows in sources:
+        for row in file_rows:
+            for column in inp.sum_columns:
+                try:
+                    _number(row.get(column), column)
+
+                except ToolError as e:
+                    raise ToolError(f"{e}: файл `{ref}`, строка {_label(row)}") from e
 
     totals = {column: sum(_number(row.get(column), column) for row in rows) for column in inp.sum_columns}
 
@@ -194,6 +207,14 @@ def _number(value: Any, column: str = "") -> float:
 
     except ValueError as e:
         raise ToolError(f"Значение {value!r} в колонке «{column}» не число") from e
+
+
+def _label(row: dict[str, Any]) -> str:
+    """A row as a person finds it in the file: by its first text, else its first value."""
+    values = [v for v in row.values() if v not in (None, "")]
+    label = next((v for v in values if isinstance(v, str)), values[0] if values else "—")
+
+    return f"«{' '.join(str(label).split())[:60]}»"
 
 
 def _is_text(value: Any) -> bool:

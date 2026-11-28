@@ -109,3 +109,30 @@ async def test_what_a_tool_said_before_failing_reaches_the_caller(settings, monk
 
     assert response.status == "error"
     assert response.logs == ["прочитал 3 файла"] and response.notifications == ["начинаю"]
+
+
+async def test_a_check_runs_nothing_and_says_what_the_tool_would_refuse(settings, monkeypatch):
+    """The chat asks the executor before its question: a recipient the mailbox may not
+    write to is said then, not after the user's «да»."""
+    from dataclasses import replace
+
+    from common.tools import Credential
+
+    runtime = _runtime(settings)
+    box = Credential(name="w", kind="imap_smtp", config={"allowed_recipients": "*@company.local"}, secret="")
+    runtime.load_credential = lambda name: box
+    ran = []
+
+    async def sends(inp, ctx):
+        ran.append(inp.to)
+
+    monkeypatch.setattr(runtime.registry, "get", lambda name: replace(SPECS[name], fn=sends))
+
+    def check(to):
+        args = {"account": "w", "to": to, "subject": "s", "body": "b"}
+        return runtime.execute(ExecuteRequest(tool="mail.send", args=args, context=ExecContext(mode="chat", check=True)))
+
+    refused, fine = await check(["x@evil.com"]), await check(["boss@company.local"])
+
+    assert refused.status == "error" and "не разрешены: x@evil.com" in refused.error
+    assert fine.status == "ok" and ran == []

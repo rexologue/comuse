@@ -253,10 +253,14 @@ class Plugins:
         return sum([await upstream.stop_idle(idle_sec) for upstream in list(self.registry.upstreams.values())])
 
 
-    def state(self, name: str) -> dict[str, Any]:
+    async def state(self, name: str) -> dict[str, Any]:
+        """Running is its process answering, not its server being registered: a process
+        killed between calls is not running (the next call starts it anew)."""
         upstream = self.registry.upstreams.get(name)
+        running = upstream is not None and await upstream.alive()
+        error = self.errors.get(name) or (None if running or upstream is None else "Процесс сервера не отвечает: следующий вызов запустит его заново")
 
-        return {"running": upstream is not None, "error": self.errors.get(name), "tools": sorted(spec for spec in upstream.specs()) if upstream else []}
+        return {"running": running, "error": error, "tools": sorted(spec for spec in upstream.specs()) if upstream else []}
 
 
 async def check_draft(storage: StorageSettings, name: str, first_account: FirstAccount | None = None) -> dict[str, Any]:

@@ -274,3 +274,18 @@ async def test_an_edit_tells_the_chat_the_settings_as_they_are_now(settings):
 
     patched = await meta_tools.call(Main(), "ses_1", "task_patch", {"task_id": task_id, "instruction": "тема «Итоги»"})
     assert patched["output"]["settings"] == result["settings"] and "task_list" in patched["output"]["next"]
+
+
+async def test_an_edit_back_to_what_runs_makes_no_empty_draft(settings):
+    """A→B, then B→A left a draft waiting with diff: [], the same as the active version."""
+    task_id = _task()
+    store.approve(task_id, store.base_version(task_id).id, CATALOG)
+    compiler = _compiler(settings)
+
+    there = await compiler.edit(task_id, spec=None, ops=[{"op": "replace", "path": "/trigger/expr", "value": "0 9 * * FRI"}], summary=None)
+
+    with pytest.raises(ApiError) as e:
+        await compiler.edit(task_id, spec=None, ops=[{"op": "replace", "path": "/trigger/expr", "value": "0 9 * * MON"}], summary=None)
+
+    assert e.value.status_code == 422 and "такая же, как активная" in e.value.message
+    assert e.value.details["draft_version_id"] == there["version_id"]

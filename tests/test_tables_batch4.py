@@ -177,6 +177,28 @@ async def test_classify_has_nothing_to_say_about_no_text(settings, env):
     with pytest.raises(ToolError, match="Нет текста"):
         await classify(ClassifyInput(input="  ", labels=["счёт", "акт"]), ctx)
 
+    # «-» is no text either: «Документ пуст, поэтому… счёт» was a sure label made up.
+    with pytest.raises(ToolError, match="ни одного слова"):
+        await classify(ClassifyInput(input="-", labels=["счёт", "акт"]), ctx)
+
+
+async def test_extract_that_gets_no_answer_says_the_last_reason(monkeypatch, settings, env):
+    """«Сбой `llm.extract`: ApiError('LLM did not return valid structured output')» said nothing."""
+    from common.errors import ApiError
+    from internal_tools.llm import extract as extract_tool
+
+    class Model:
+        async def structured(self, messages, *, schema, name, validate):
+            raise ApiError(status_code=502, message="LLM did not return valid structured output",
+                           details={"last_error": "значение «null» строкой: …", "attempts": 3})
+
+    monkeypatch.setattr(extract_tool, "instruct", lambda ctx: Model())
+    ctx = ToolContext(mode="chat", settings=settings, paths=WorkspacePaths(env / "workspace", settings.storage.data_dir))
+    schema = {"type": "object", "properties": {"client": {"type": "string"}}, "required": ["client"]}
+
+    with pytest.raises(ToolError, match=r"попыток: 3\); последний не принят: значение «null» строкой"):
+        await extract_tool.extract(extract_tool.ExtractInput(inputs="Счёт без клиента", instruction="клиент", output_schema=schema), ctx)
+
 
 @pytest.mark.parametrize(
     ("values", "says"),
@@ -280,3 +302,28 @@ def test_nan_is_an_empty_cell_and_a_negative_twice_is_negative(value, number):
 def test_infinity_is_not_a_number_to_sum(value):
     with pytest.raises(ValueError):
         parse_number(value)
+
+
+async def test_a_long_table_is_read_in_parts(settings, env):
+    """Rows 101–150 of 6000: the chat repeated one call 16 times, read_table had no offset."""
+    from internal_tools.xlsx.read_table import ReadInput, read_table
+
+    _workbook(env / "workspace" / "big.xlsx", [["N"], *[[i] for i in range(1, 201)]])
+    ctx = ToolContext(mode="chat", settings=settings, paths=WorkspacePaths(env / "workspace", settings.storage.data_dir))
+
+    part = await read_table(ReadInput(path="big.xlsx", offset=100, max_rows=50), ctx)
+    last = await read_table(ReadInput(path="big.xlsx", offset=150, max_rows=100), ctx)
+
+    assert [r["N"] for r in part.rows] == list(range(101, 151)) and part.next_offset == 150 and part.total_rows == 200
+    assert last.rows[-1]["N"] == 200 and last.next_offset is None
+
+
+async def test_a_cell_that_is_not_a_number_is_named_with_its_file_and_row(settings, env):
+    from internal_tools.xlsx.aggregate import Input, aggregate
+
+    _workbook(env / "workspace" / "a.xlsx", [["Клиент", "Сумма"], ["Вектор", 10]])
+    _workbook(env / "workspace" / "b.xlsx", [["Клиент", "Сумма"], ["Ромашка", 5], ["Лилия", "Q3"]])
+    ctx = ToolContext(mode="chat", settings=settings, paths=WorkspacePaths(env / "workspace", settings.storage.data_dir))
+
+    with pytest.raises(ToolError, match="«Сумма» не число: файл `b.xlsx`, строка «Лилия»"):
+        await aggregate(Input(inputs=["a.xlsx", "b.xlsx"], sum_columns=["Сумма"]), ctx)

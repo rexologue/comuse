@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from pydantic import Field
 
+from common.errors import ApiError
 from common.tools import ToolContext, ToolError, ToolInput, ToolOutput, tool
 from internal_tools.llm.inputs import gather_text
-from internal_tools.llm.model import instruct
+from internal_tools.llm.model import instruct, unanswered
 
 
 class ClassifyInput(ToolInput):
@@ -33,6 +35,10 @@ async def classify(inp: ClassifyInput, ctx: ToolContext) -> ClassifyOutput:
     if not text.strip():
         raise ToolError("Нет текста для классификации: шаг перед этим ничего не прочитал")
 
+    # «-», «…», «***»: no word to judge by — a label for it would be made up too.
+    if not re.search(r"\w", text):
+        raise ToolError(f"Нет текста для классификации: только «{text.strip()[:20]}», ни одного слова")
+
     schema = {
         "type": "object",
         "properties": {"label": {"type": "string", "enum": inp.labels}, "reason": {"type": "string"}},
@@ -45,20 +51,24 @@ async def classify(inp: ClassifyInput, ctx: ToolContext) -> ClassifyOutput:
 
         return data
 
-    data = await instruct(ctx).structured(
-        [
-            {
-                "role": "user",
-                "content": (
-                    f"Отнеси документ к одной категории из {inp.labels}. {inp.instruction}\n"
-                    "reason — одна короткая фраза.\n\n"
-                    f"Документ:\n{text}"
-                ),
-            }
-        ],
-        schema=schema,
-        name="classify",
-        validate=validate,
-    )
+    try:
+        data = await instruct(ctx).structured(
+            [
+                {
+                    "role": "user",
+                    "content": (
+                        f"Отнеси документ к одной категории из {inp.labels}. {inp.instruction}\n"
+                        "reason — одна короткая фраза.\n\n"
+                        f"Документ:\n{text}"
+                    ),
+                }
+            ],
+            schema=schema,
+            name="classify",
+            validate=validate,
+        )
+
+    except ApiError as e:
+        raise unanswered(e, "Категория не определена") from e
 
     return ClassifyOutput(label=data["label"], reason=data.get("reason", ""))

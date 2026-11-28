@@ -5,7 +5,7 @@ import asyncio
 from pydantic import Field
 
 from common.tools import ToolContext, ToolInput, tool
-from internal_tools.mail.accounts import check_recipients, mailbox
+from internal_tools.mail.accounts import check_recipients, mailbox, recipients_check
 from internal_tools.mail.addresses import EmailAddress
 from internal_tools.mail.adapters import imap_smtp
 from internal_tools.mail.send import Output, Settings, deliver, keeps_draft
@@ -25,7 +25,7 @@ class Input(ToolInput):
 @tool(
     name="mail.forward",
     title="Переслать письмо",
-    card="Переслать письмо {uid} адресатам {to}, копия {cc}, скрытая копия {bcc}, из папки «{folder}»",
+    card="Переслать письмо {uid} адресатам {to}, копия {cc}, скрытая копия {bcc}, из папки «{folder}», с заметкой «{note}»",
     description=(
         "Forward an email (its text and attachments, under an optional note) to new recipients; subject Fwd: <original>. "
         "In a task it saves a draft instead unless the task's setting send_directly says to send; a dry run always saves "
@@ -35,6 +35,7 @@ class Input(ToolInput):
     secrets=("account",),
     timeout=120,
     settings=Settings,
+    check=recipients_check,
 )
 async def forward(inp: Input, ctx: ToolContext) -> Output:
     account = mailbox(ctx)

@@ -7,7 +7,7 @@ from pydantic import Field
 
 from common.tools import Credential, ToolContext, ToolInput, ToolOutput, ToolSettings, tool
 from common.tools.fields import WorkspacePath
-from internal_tools.mail.accounts import check_recipients, mailbox
+from internal_tools.mail.accounts import check_recipients, mailbox, recipients_check
 from internal_tools.mail.addresses import EmailAddress
 from internal_tools.mail.adapters import imap_smtp
 
@@ -131,6 +131,7 @@ async def deliver(ctx: ToolContext, account: Credential, message: EmailMessage, 
     secrets=("account",),
     timeout=120,
     settings=Settings,
+    check=recipients_check,
 )
 async def send(inp: Input, ctx: ToolContext) -> Output:
     account = mailbox(ctx)

@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import copy
 
+import re
+
 import pytest
 
 from common.schemas.task import TaskSpec
@@ -291,3 +293,11 @@ def test_a_new_schedule_needs_a_new_description():
 
     check_description_follows(old, moved.model_copy(update={"description": "В первый понедельник месяца в 9:00"}))
     check_description_follows(old, old.model_copy(update={"title": "другое"}))
+
+
+@pytest.mark.parametrize(("expr", "says"), [("0 9 * * MON#1", "1-7 \\* MON"), ("0 9 * * MON-FRI/2", "через запятую")])
+def test_what_the_scheduler_would_drop_in_days_of_week_is_named(expr, says):
+    """«MON#1» was refused as «не числами», though MON is a name; the scheduler would
+    have run it every Monday, «MON-FRI/2» every weekday."""
+    errors = _bad(lambda s: s["trigger"].update(expr=expr))
+    assert re.search(says, errors[0]) and "не числами" not in errors[0]

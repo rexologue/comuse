@@ -18,10 +18,26 @@ def cron_trigger(expr: str) -> CronTrigger:
     """Raises ValueError with a message the user (or the model) can act on."""
     fields = expr.split()
 
-    if len(fields) == 5 and re.search(r"\d", fields[4]):
+    days = fields[4] if len(fields) == 5 else ""
+
+    # The scheduler drops what it does not know without a word: «MON#1» would run every
+    # Monday, «MON-FRI/2» every weekday.
+    if "#" in days:
+        raise ValueError(
+            f"«{days}» (такой-то день недели месяца) планировщик не понимает: он запускал бы задачу каждую неделю. "
+            "Первый понедельник месяца — дни 1-7 и MON: «0 9 1-7 * MON», второй — 8-14, третий — 15-21"
+        )
+
+    if "/" in days:
+        raise ValueError(
+            f"шаг по дням недели («{days}») планировщик понимает не так, как обычный cron: перечисли дни именами "
+            "через запятую, например MON,WED,FRI"
+        )
+
+    if re.search(r"\d", days):
         raise ValueError(
             f"дни недели — только именами MON, TUE, WED, THU, FRI, SAT, SUN (например MON-FRI), "
-            f"не числами: «{fields[4]}» планировщик понял бы не так, как обычный cron"
+            f"не числами: «{days}» планировщик понял бы не так, как обычный cron"
         )
 
     trigger = CronTrigger.from_crontab(expr)

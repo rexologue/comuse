@@ -58,7 +58,10 @@ class Output(ToolOutput):
 @tool(
     name="mail.search",
     title="Найти письма",
-    card="Найти письма в «{account}»: отправитель «{sender}», только от {sender_in}, тема «{subject}»",
+    card=(
+        "Найти письма в «{account}»: отправитель «{sender}», только от {sender_in}, тема «{subject}», с {since}, "
+        "до {before}, с метками {labeled}, без меток {not_labeled}"
+    ),
     description=(
         "Search an IMAP mailbox; newest first. Returns uid, sender, sender_email (bare address for replies), to, subject, "
         "date, flags. A task that handles new mail takes the letters without its label (not_labeled) and labels them after."

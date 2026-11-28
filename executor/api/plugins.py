@@ -39,7 +39,7 @@ class Approval(BaseModel):
 async def list_plugins(request: Request):
     plugins = request.app.state.plugins
 
-    return {"plugins": [{**item, **plugins.state(item["name"])} for item in await asyncio.to_thread(store.plugin_list)]}
+    return {"plugins": [{**item, **await plugins.state(item["name"])} for item in await asyncio.to_thread(store.plugin_list)]}
 
 
 @router.get("/plugins/{name}/{which}", summary="The approved code or the draft: manifest, packages, tools, files")
@@ -96,7 +96,7 @@ async def approve(name: str, body: Approval, request: Request):
     # A kind the new code no longer has (renamed, dropped): its accounts go as on removal.
     gone = _drop_accounts(before - _own_kinds(name, ("current",)), request.app.state.secrets)
 
-    return {**view, **request.app.state.plugins.state(name), "accounts_deleted": gone}
+    return {**view, **await request.app.state.plugins.state(name), "accounts_deleted": gone}
 
 
 @router.post("/plugins/{name}/restart", summary="Start the plugin's server again")
@@ -107,7 +107,7 @@ async def restart(name: str, request: Request):
     # What the person asked for: every process of it anew, a stuck account's too.
     await request.app.state.plugins.start(name, fresh=True)
 
-    return request.app.state.plugins.state(name)
+    return await request.app.state.plugins.state(name)
 
 
 @router.delete("/plugins/{name}", summary="Remove the plugin: its server, approved code, draft and the accounts of its own kind")

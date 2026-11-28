@@ -109,6 +109,19 @@ class ExecutorRuntime:
 
         ctx = self._tool_context(req.context, paths=paths, credentials=credentials, tool_settings=tool_settings)
 
+        # Only whether it could run: what the tool itself would refuse, nothing done.
+        if req.context.check:
+            try:
+                spec.check(inp, ctx)
+
+            except PermissionDenied as e:
+                return ExecuteResponse(status="error", error=f"Нет доступа: {e}")
+
+            except ToolError as e:
+                return ExecuteResponse(status="error", error=str(e))
+
+            return ExecuteResponse(status="ok")
+
         # Whatever the tool managed to log or tell the user before it failed belongs in
         # the caller's log too.
         said = {"logs": ctx.logs, "notifications": ctx.notifications}

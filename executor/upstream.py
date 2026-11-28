@@ -220,6 +220,20 @@ class Upstream:
         await _reap(task)
 
 
+    async def alive(self) -> bool:
+        """Whether its process answers now: one killed between calls looks alive until it
+        is spoken to (a ping is not a call: nothing is done by it)."""
+        if self._session is None or self._task is None or self._task.done():
+            return False
+
+        try:
+            await asyncio.wait_for(self._session.send_ping(), _PING_TIMEOUT_SEC)
+            return True
+
+        except Exception:
+            return False
+
+
     async def ensure_running(self) -> None:
         """A server that is not running, or one whose process died meanwhile (a kill, a
         crash between calls), is started anew before the call: the call is not lost to
@@ -486,6 +500,10 @@ class UpstreamToolSpec:
     async def prepare(self) -> None:
         """A server that went away is started again before the call's timeout starts."""
         await self.upstream.ensure_running()
+
+
+    def check(self, inp: dict[str, Any], ctx: ToolContext) -> None:
+        """A plugin's tool has no check of its own: what it refuses, it says when called."""
 
 
     async def call(self, inp: dict[str, Any], ctx: ToolContext) -> Any:
