@@ -61,6 +61,15 @@ async def extract(inp: ExtractInput, ctx: ToolContext) -> ExtractOutput:
         if echoed:
             raise ValueError(f"значения {echoed} — это имена полей схемы, а не данные из текста; извлеки сами значения")
 
+        # A required field with nothing in it: the text did not have it, and an empty
+        # value would go on as if it had.
+        empty = _empty_required(data, inp.output_schema)
+        if empty:
+            raise ValueError(
+                f"обязательные поля {empty} пустые: если в тексте их нет — извлечь их нельзя; в схеме сделай их "
+                "необязательными или допусти null"
+            )
+
         # «null» as a string reaches the document as the word.
         if any(value.strip().lower() in ("null", "none") for value in _strings(data)):
             raise ValueError(
@@ -93,6 +102,24 @@ async def extract(inp: ExtractInput, ctx: ToolContext) -> ExtractOutput:
         raise unanswered(e, "Данные не извлечены") from e
 
     return ExtractOutput(data=data)
+
+
+def _empty_required(data: Any, schema: Any, path: str = "") -> list[str]:
+    """The required string fields given as "" (or only spaces), nested objects too."""
+    if not isinstance(data, dict) or not isinstance(schema, dict):
+        return []
+
+    out = []
+    properties = schema.get("properties") or {}
+    for name in schema.get("required") or []:
+        value = data.get(name)
+        if isinstance(value, str) and not value.strip():
+            out.append(f"{path}{name}")
+
+    for name, prop in properties.items():
+        out += _empty_required(data.get(name), prop, f"{path}{name}.")
+
+    return out
 
 
 def _field_names(schema: Any) -> set[str]:

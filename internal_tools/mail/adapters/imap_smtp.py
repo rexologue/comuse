@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import imaplib
 import mimetypes
 import re
@@ -44,6 +45,23 @@ MAX_LETTER_BYTES = 50 * 2**20
 _HEADERS_BATCH = 50
 
 
+class ConnectionLost(ToolError):
+    """The IMAP server dropped the connection mid-command."""
+
+
+def _again_if_cut(fn):
+    """Only reads: a dropped connection is tried once more — nothing was changed."""
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+
+        except ConnectionLost:
+            return fn(*args, **kwargs)
+
+    return wrapper
+
+
 def connection_security(config: dict[str, Any], protocol: str) -> str:
     """`imap_security` / `smtp_security`, else the shared `security`, else what the
     port implies (IMAP: SSL; SMTP: SSL on 465, STARTTLS otherwise) — the behaviour
@@ -70,6 +88,7 @@ def check(config: dict[str, Any], secret: str) -> None:
         pass
 
 
+@_again_if_cut
 def search(
     config: dict[str, Any],
     secret: str,
@@ -236,6 +255,7 @@ def _fetch_letter(imap: imaplib.IMAP4, folder: str, uid: int) -> tuple[EmailMess
     return message_from_bytes(raw, policy=policy.default), info
 
 
+@_again_if_cut
 def read(config: dict[str, Any], secret: str, *, folder: str, uid: int, save_dir: Path, sender_in: list[str] = ()) -> dict[str, Any]:
     """`sender_in`: only a letter from these addresses or domains is read; another one
     is refused before anything of it (its text, its files) is given or saved."""
@@ -267,6 +287,7 @@ def read(config: dict[str, Any], secret: str, *, folder: str, uid: int, save_dir
     }
 
 
+@_again_if_cut
 def thread_of(config: dict[str, Any], secret: str, *, folder: str, uid: int) -> dict[str, Any]:
     """What a reply to the letter takes from it: its subject and its place in the thread."""
     with _imap(config, secret) as imap:
@@ -452,6 +473,7 @@ def _move(imap: imaplib.IMAP4, uid_set: str, target: str) -> None:
             raise ToolError(f"Письма {uid_set} скопированы в «{target}», но оригиналы не убраны: {folders.said(data)}")
 
 
+@_again_if_cut
 def folder_list(config: dict[str, Any], secret: str) -> list[dict[str, Any]]:
     """The folders mail can be in, with the role of the special ones."""
     with _imap(config, secret) as imap:
@@ -508,6 +530,12 @@ def build_message(
 
     for path in attachments:
         mime, _ = mimetypes.guess_type(path.name)
+        # A letter (.eml) goes in as a letter: as bytes it would be base64 under
+        # message/rfc822, which mail readers take for the letter itself.
+        if mime == "message/rfc822":
+            message.add_attachment(message_from_bytes(path.read_bytes(), policy=policy.default), filename=path.name)
+            continue
+
         maintype, subtype = (mime or "application/octet-stream").split("/", 1)
         message.add_attachment(path.read_bytes(), maintype=maintype, subtype=subtype, filename=path.name)
 
@@ -622,12 +650,17 @@ class _imap:
         return self.conn
 
 
-    def __exit__(self, *exc) -> None:
+    def __exit__(self, kind, error, trace) -> None:
         try:
             self.conn.logout()
 
         except (imaplib.IMAP4.error, OSError):
             pass
+
+        # The server dropped the connection mid-command (Yandex does, on a long search): a
+        # step says so in words, not «abort('command: UID => problems with connection')».
+        if isinstance(error, (imaplib.IMAP4.abort, OSError)) and not isinstance(error, ToolError):
+            raise ConnectionLost(f"Соединение с почтовым сервером {self.config['imap_host']} оборвалось: {error}") from error
 
 
 class _smtp:

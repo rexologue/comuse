@@ -47,9 +47,24 @@ def validate_spec(data: Any, catalog: dict[str, dict[str, Any]]) -> TaskSpec:
         except ValueError as e:
             errors.append(f"trigger.expr {spec.trigger.expr!r} — неверный cron: {e}")
 
+    # A variable or a step called like what a run itself puts there (today, now, range)
+    # would hide it: `{{ today | start_of_week }}` then read the step's result.
+    step_ids = {step.id for step in spec.all_steps()}
+    for name in sorted((set(spec.variables) | step_ids) & templating.BUILTIN_NAMES):
+        errors.append(f"«{name}»: это имя занято тем, что есть в каждом запуске ({', '.join(sorted(templating.BUILTIN_NAMES))}); назови иначе")
+    for name in sorted(set(spec.variables) & step_ids):
+        errors.append(f"«{name}»: так названы и переменная, и шаг; назови одно из них иначе")
+
     variable_names = set(spec.variables)
+    above: set[str] = set()
     for name, expr in spec.variables.items():
         errors += [f"variables.{name}: {err}" for err in templating.check_syntax(expr)]
+
+        # Variables are made top down: one below is not there yet when this one is.
+        later = templating.referenced_names(expr) & (variable_names - above - {name})
+        if later:
+            errors.append(f"variables.{name}: {sorted(later)} — переменные ниже неё; переменная видит только те, что выше")
+        above.add(name)
 
         # Nobody fills it in: a task asks no one anything when it runs.
         if not str(expr).strip():

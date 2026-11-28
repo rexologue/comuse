@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from common.tools import ToolError
+from common.utils import decode_text
 
 
 # A workbook bigger than this is read without its merged cells: openpyxl keeps a whole
@@ -116,15 +117,7 @@ def _check_formulas(path: Path, sheet: str, rows: list[list[Any]]) -> None:
 
 
 def _csv_rows(path: Path) -> list[tuple[Any, ...]]:
-    raw = path.read_bytes()
-
-    for encoding in ("utf-8-sig", "cp1251"):
-        try:
-            text = raw.decode(encoding)
-            break
-
-        except UnicodeDecodeError:
-            continue
+    text = decode_text(path.read_bytes())
 
     try:
         dialect = csv.Sniffer().sniff(text[:20000], delimiters=",;\t|")

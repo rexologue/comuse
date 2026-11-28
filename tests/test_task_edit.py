@@ -356,3 +356,20 @@ async def test_a_step_a_draft_adds_gets_its_own_setting_before_approval(settings
     assert changed.status_code == 200, changed.text
     store.approve(task_id, result["version_id"], CATALOG)
     assert resolve(store.get_task(task_id).settings, "mail.send", "extra") == {"send_directly": False}
+
+
+async def test_an_archived_task_closes_its_drafts_and_takes_no_edits(settings):
+    """Its draft stayed «draft», and approving it brought the task back, schedule and all."""
+    task_id = _task()
+    store.approve(task_id, store.base_version(task_id).id, CATALOG)
+    draft = await _compiler(settings).edit(task_id, spec=None, ops=[{"op": "replace", "path": "/trigger/expr", "value": "0 9 * * FRI"}], summary=None)
+
+    store.set_status(task_id, "archive")
+
+    assert store.get_version(task_id, draft["version_id"]).status == "cancelled"
+    with pytest.raises(ApiError) as e:
+        store.approve(task_id, draft["version_id"], CATALOG)
+    assert e.value.status_code == 409 and store.get_task(task_id).status == "archived"
+
+    with pytest.raises(ApiError, match="в архиве"):
+        await _compiler(settings).edit(task_id, spec=None, ops=[{"op": "replace", "path": "/title", "value": "Другое"}], summary=None)

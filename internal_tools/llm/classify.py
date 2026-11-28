@@ -11,6 +11,16 @@ from internal_tools.llm.inputs import gather_text
 from internal_tools.llm.model import instruct, unanswered
 
 
+def _strings(value: Any) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [s for item in value.values() for s in _strings(item)]
+    if isinstance(value, list):
+        return [s for item in value for s in _strings(item)]
+    return [str(value)] if value is not None else []
+
+
 class ClassifyInput(ToolInput):
     input: Any = Field(description="Текст или результат предыдущего шага (документ — его прочитанный text)")
     labels: list[str] = Field(min_length=2, description="Возможные категории")
@@ -35,9 +45,10 @@ async def classify(inp: ClassifyInput, ctx: ToolContext) -> ClassifyOutput:
     if not text.strip():
         raise ToolError("Нет текста для классификации: шаг перед этим ничего не прочитал")
 
-    # «-», «…», «***»: no word to judge by — a label for it would be made up too.
-    if not re.search(r"\w", text):
-        raise ToolError(f"Нет текста для классификации: только «{text.strip()[:20]}», ни одного слова")
+    # «-», «…», «***»: no word to judge by — a label for it would be made up too. Words of
+    # the values, not of a result's field names: {"text": "—"} has none.
+    if not any(re.search(r"\w", piece) for piece in _strings(inp.input)):
+        raise ToolError(f"Нет текста для классификации: только «{text.strip()[:40]}», ни одного слова")
 
     schema = {
         "type": "object",

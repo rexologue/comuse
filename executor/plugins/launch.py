@@ -36,7 +36,8 @@ from executor.registry import ToolRegistry
 from executor.upstream import Upstream, account_key
 
 # The first account of a kind (by name), or None: whose server gives the catalog its tools.
-FirstAccount = Callable[[str], Credential | None]
+# (kind, skip=()) → the first account of the kind by name, but those in `skip`.
+FirstAccount = Callable[..., Credential | None]
 
 
 log = logging.getLogger("plugins")
@@ -99,9 +100,9 @@ def upstream_of(storage: StorageSettings, row: Plugin, first_account: FirstAccou
 
 def first_account(load: Callable[[str], Credential]) -> FirstAccount:
     """FirstAccount over the accounts table and a loader of their secrets."""
-    def find(kind: str) -> Credential | None:
+    def find(kind: str, skip: tuple[str, ...] = ()) -> Credential | None:
         with session() as db:
-            row = db.query(Account).filter(Account.kind == kind).order_by(Account.name).first()
+            row = db.query(Account).filter(Account.kind == kind, Account.name.not_in(skip)).order_by(Account.name).first()
 
         try:
             return load(row.name) if row else None
@@ -130,6 +131,10 @@ def kind_of(plugin: str, manifest: PluginManifest, *, draft: bool = False) -> Ac
         secret_title=spec.secret_title,
         owner=plugin,
     )
+
+
+# How many accounts the catalog's server is tried with before the plugin is down.
+_CATALOG_TRIES = 3
 
 
 class Plugins:
@@ -190,16 +195,37 @@ class Plugins:
         # Its account kind first: accounts of it can be made even before its server runs.
         self._offer_kind(name, PluginManifest.model_validate(row.manifest))
 
-        try:
-            upstream = await asyncio.to_thread(upstream_of, self.storage, row, self.first_account)
-            await self.registry.connect(upstream, fresh=fresh)
-            self.errors.pop(name, None)
+        # The catalog's server takes the first account; one its server does not start with
+        # (a wrong token, checked at start) must not take the plugin down for the others:
+        # the next account is tried. Its own calls fail with its own error.
+        failed: list[tuple[str, ToolError]] = []
 
-        except ToolError as e:
-            # Not the code that was approved, or a server that does not start: none runs.
-            log.error("plugin %s not started: %s", name, e)
-            await self.registry.disconnect(name)
-            self.errors[name] = str(e)
+        for _ in range(_CATALOG_TRIES):
+            skip = tuple(who for who, _ in failed)
+            pick = (lambda kind: self.first_account(kind, skip=skip)) if self.first_account else None
+            upstream = None
+
+            try:
+                upstream = await asyncio.to_thread(upstream_of, self.storage, row, pick)
+                await self.registry.connect(upstream, fresh=fresh)
+
+            except ToolError as e:
+                who = upstream.account_key.rsplit(":", 1)[0] if upstream is not None and upstream.account_key else None
+                failed.append((who, e))
+                if who is None:
+                    break
+                continue
+
+            if failed:
+                self.errors[name] = "; ".join(f"с аккаунтом «{who}» сервер не запустился: {e}" for who, e in failed)
+            else:
+                self.errors.pop(name, None)
+            return
+
+        # Not the code that was approved, or a server that does not start: none runs.
+        log.error("plugin %s not started: %s", name, failed[-1][1])
+        await self.registry.disconnect(name)
+        self.errors[name] = str(failed[0][1])
 
 
     async def stop(self, name: str, why: str = "") -> None:

@@ -153,6 +153,21 @@ def _check(document, fields: list[TemplateField], tables: list[TemplateTable]) -
             )
             continue
 
+        # What the loop cannot copy faithfully: a merged cell (one column would take the
+        # other's place), a form's field in the pattern row (its text is not the cell's),
+        # rows inside a form's repeating section (invisible to the loop, they would stay
+        # in every filled document).
+        pattern = rows[spec.header_rows]
+        why = (
+            "объединённые ячейки в строке-образце" if len({id(cell._tc) for cell in pattern.cells}) < len(pattern.cells)
+            else "поле формы в строке-образце" if next(pattern._tr.iter("{*}sdt"), None) is not None
+            else "строки внутри поля формы (повторяющийся раздел)" if any(next(sdt.iter("{*}tr"), None) is not None for sdt in document.tables[spec.table - 1]._tbl.iterchildren("{*}sdt"))
+            else None
+        )
+        if why:
+            problems.append(f"T{spec.table}: {why} — такую таблицу циклом не сделать без потерь. Не размечай её (текст можно сделать полями)")
+            continue
+
         width = len(rows[spec.header_rows].cells)
         if len(spec.columns) > width:
             problems.append(f"T{spec.table}: колонок {width}, а ключей {len(spec.columns)}")

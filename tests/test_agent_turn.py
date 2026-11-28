@@ -212,3 +212,18 @@ async def test_a_long_document_is_read_in_windows(settings, env, offset, length,
     out = await read(Input(path="long.txt", max_chars=100, offset=offset), ctx)
 
     assert (len(out.text), out.truncated, out.documents[0].text_length) == (length, truncated, 250)
+
+
+async def test_a_reply_that_says_it_acts_and_calls_nothing_is_asked_once_more(settings):
+    """«Записываю файл ST4-1/e1.txt…» ended the turn, and nothing was written or asked."""
+    loop = _loop([
+        {"content": "Понял. Записываю файл ST4-1/e1.txt с текстом «е1».", "tool_calls": []},
+        _calling("fs.list", {"folder": "ST4-1"}),
+        {"content": "Готово", "tool_calls": []},
+    ])
+    session_id = history.ensure_session(None, "Запиши файл")
+
+    result = await loop._turn(session_id, "Запиши файл ST4-1/e1.txt с текстом «е1»")
+
+    assert result.content == "Готово" and [e["tool"] for e in result.tool_events] == ["fs.list"]
+    assert "не вызвал ни одной команды" in loop.llm.chat.seen[1][-1]["content"]

@@ -101,3 +101,21 @@ def test_what_docs_read_shows_can_be_made_a_field(tmp_path):
     assert "ООО Ромашка, 06.11.2026" in filled and "Заказчик: Вектор" in filled and "Блок" in filled and "Одно" in filled
     assert not any(text in filled for text in fields.values())
     assert Document(str(out)).sections[0].header.paragraphs[0].text == "ООО Ромашка, 06.11.2026"
+
+
+def test_a_pattern_row_with_merged_cells_is_not_made_a_loop(tmp_path):
+    """Сумма+НДС merged: the template came out with the amount column gone, no error."""
+    from docx import Document
+
+    from internal_tools.docs.make_template import TemplateTable, _make
+
+    document = Document()
+    table = document.add_table(rows=2, cols=3)
+    for cell, text in zip(table.rows[0].cells, ("Клиент", "Сумма", "НДС")):
+        cell.text = text
+    table.rows[1].cells[0].text = "Гамма"
+    table.rows[1].cells[1].merge(table.rows[1].cells[2]).text = "100 / 22"
+    document.save(str(tmp_path / "merged.docx"))
+
+    with pytest.raises(ToolError, match="объединённые ячейки"):
+        _make(tmp_path / "merged.docx", tmp_path / "t.docx", [], [TemplateTable(name="rows", table=1, header_rows=1, columns=["client", "amount", "vat"])])

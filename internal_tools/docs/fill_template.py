@@ -63,6 +63,10 @@ def _render(template, context, images, output) -> None:
     # A missing field renders empty without any error; fail loudly instead so a dry
     # run shows it to the user.
     env = templating.make_env()
+    # What a document prints: nothing for an empty value, «да»/«нет», never «['a']» or
+    # «{'d': 1}» — however deep the value sits or whatever filter printed it.
+    env.finalize = _printed
+    env.filters["string"] = lambda value: _printed(value) if isinstance(value, (list, dict, bool)) or value is None else str(value)
     expected = document.get_undeclared_template_variables(jinja_env=env)
     missing = sorted(expected - set(values) - set(images))
     if missing:
@@ -94,13 +98,28 @@ def _check_fields(expected: set[str], values: dict[str, Any], lists: set[str], x
         value = values.get(name)
         if value is None:
             raise ToolError(f"Поле `{name}` пустое (null): шаблон напечатал бы «None». Дай значение или пустую строку")
-        if isinstance(value, list):
+        printed = re.search(r"\{\{-?\s*" + re.escape(name) + r"\s*-?\}\}", xml)
+        # A list the template joins (`| join(', ')`) is fine; one printed as it is — not.
+        if isinstance(value, list) and printed:
             raise ToolError(f"Поле `{name}` — список, а шаблон печатает его одним значением: дай строку или число")
-        if isinstance(value, dict) and re.search(r"\{\{-?\s*" + re.escape(name) + r"\s*-?\}\}", xml):
+        if isinstance(value, dict) and printed:
             raise ToolError(
                 f"Поле `{name}` — набор полей ({', '.join(sorted(map(str, value))[:5])}), а шаблон печатает его одним "
                 "значением: дай строку или число"
             )
+
+
+def _printed(value: Any) -> Any:
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "да" if value else "нет"
+    if isinstance(value, (list, dict)):
+        raise ToolError(
+            f"В шаблоне одним значением печатается {'список' if isinstance(value, list) else 'набор полей'} "
+            f"{templating.shorten(str(value))}: дай строку или число (список — через | join(', '))"
+        )
+    return value
 
 
 def _check_table_rows(document, values: dict[str, Any]) -> None:

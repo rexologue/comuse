@@ -552,3 +552,87 @@ async def test_an_item_whose_step_skipped_its_own_error_has_the_error(settings):
     each = next(e for e in run_log("run_1") if e["kind"] == "step" and e["step_key"] == "each")
     assert [item["error"] for item in each["output"]] == ["Шаг `each[0].move`: занят", None]
     assert run["status"] == "succeeded" and main.calls[-1]["args"]["folder"] == "Архив/b.txt"
+
+
+async def test_nothing_in_one_item_does_not_end_the_run(settings):
+    """on_empty: skip inside a foreach ended the whole run at the first empty item, and
+    a real run was then «empty» and hidden from the list."""
+    spec = {
+        "title": "Папки",
+        "steps": [
+            {"id": "each", "foreach": "{{ ['Пусто', 'Отчёты'] }}", "as": "folder",
+             "steps": [{"id": "x", "tool": "fs.list", "args": {"folder": "{{ folder }}"}, "on_empty": "skip"}]},
+            {"id": "after", "tool": "fs.list", "args": {"folder": "Итог"}},
+        ],
+    }
+    main = FakeMain({"fs.list": lambda a, ctx: {"output": {"files": [] if a["folder"] == "Пусто" else [{"path": "Отчёты/a.txt"}]}}})
+
+    run = await RunEngine(main).execute(_make_run(spec))
+
+    assert run["status"] == "succeeded"
+    assert [c["args"]["folder"] for c in main.calls] == ["Пусто", "Отчёты", "Итог"]
+
+
+async def test_a_condition_or_list_that_does_not_evaluate_goes_by_on_error(settings):
+    spec = {
+        "title": "Условия",
+        "steps": [
+            {"id": "search", "tool": "fs.list", "args": {}, "on_error": "skip"},
+            {"id": "cond", "tool": "fs.list", "args": {"folder": "A"}, "when": "{{ 'abc' | format_date }}", "on_error": "skip"},
+            {"id": "each", "foreach": "{{ search.output.files }}", "as": "f", "on_error": "skip",
+             "steps": [{"id": "y", "tool": "fs.list", "args": {"folder": "B"}}]},
+            {"id": "after", "tool": "fs.list", "args": {"folder": "C"}},
+        ],
+    }
+    main = FakeMain({"fs.list": lambda a, ctx: {"status": "error", "error": "нет"} if not a else {"output": {"files": []}}})
+
+    run = await RunEngine(main).execute(_make_run(spec))
+
+    assert run["status"] == "succeeded" and [c["args"].get("folder") for c in main.calls] == [None, "C"]
+    assert any(e["kind"] == "step" and e["step_key"] == "cond" and e["status"] == "error" for e in run_log("run_1"))
+
+
+async def test_after_a_failed_step_the_rest_of_its_item_is_not_done(settings):
+    """The «processed» mark went on a failed item too, so it was never taken again."""
+    spec = {
+        "title": "Пометка",
+        "steps": [
+            {"id": "each", "foreach": "{{ ['a', 'b'] }}", "as": "f", "steps": [
+                {"id": "move", "tool": "fs.move", "args": {"src": "{{ f }}", "dst": "Архив/"}, "on_error": "skip"},
+                {"id": "mark", "tool": "fs.list", "args": {"folder": "{{ f }}"}},
+            ]},
+        ],
+    }
+    main = FakeMain({
+        "fs.move": lambda a, ctx: {"status": "error", "error": "занят"} if a["src"] == "a" else {"output": {"path": "Архив/b"}},
+        "fs.list": lambda a, ctx: {"output": {"files": []}},
+    })
+
+    await RunEngine(main).execute(_make_run(spec))
+
+    assert [c["args"]["folder"] for c in main.calls if c["tool"] == "fs.list"] == ["b"]
+
+
+async def test_a_lazy_filter_that_fails_fails_the_step(settings):
+    spec = {"title": "map", "steps": [
+        {"id": "x", "tool": "fs.list", "args": {"folder": "{{ ['abc'] | map('format_date') }}"}, "on_error": "skip"},
+        {"id": "after", "tool": "fs.list", "args": {"folder": "Итог"}},
+    ]}
+    main = FakeMain({"fs.list": lambda a, ctx: {"output": {"files": [{"path": "x"}]}}})
+
+    run = await RunEngine(main).execute(_make_run(spec))
+
+    assert run["status"] == "succeeded" and [c["args"]["folder"] for c in main.calls] == ["Итог"]
+
+
+async def test_a_long_output_is_logged_with_every_field(settings):
+    """{"truncated": "<JSON cut at 20000>"} lost a long letter's attachments in the log."""
+    spec = {"title": "Письмо", "steps": [{"id": "read", "tool": "fs.list", "args": {}}]}
+    letter = {"text": "т" * 70000, "attachments": ["data:outputs/a.pdf"], "truncated": False}
+    main = FakeMain({"fs.list": lambda a, ctx: {"output": letter}})
+
+    await RunEngine(main).execute(_make_run(spec))
+
+    [step] = [e for e in run_log("run_1") if e["kind"] == "step"]
+    assert step["output"]["attachments"] == ["data:outputs/a.pdf"] and step["output"]["truncated"] is False
+    assert "обрезано" in step["output"]["text"]

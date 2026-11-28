@@ -19,7 +19,15 @@ from internal_tools.xlsx.sheets import read_sheet
 # за 99») — such a row is a total if its numbers are the sum of the rows above it. Not
 # «Total Logistics LLC», «Итого-Сервис», «Итог.Ру»: names.
 _WORD = r"^\s*(?:итого|всего|итог|total|grand total)"
-_TOTAL_SURE = re.compile(_WORD + r"\s*[:.]?\s*$", re.IGNORECASE)
+# The word, with what totals carry after it: a unit («ИТОГО (руб.)», «Итого, руб.»), what
+# is to pay («Итого к оплате», «Итого с НДС», «без НДС»); and «в т.ч. НДС 20%» — a part of
+# the total, not a row of data either.
+_TOTAL_SURE = re.compile(
+    _WORD + r"(?:\s*[:.]?\s*(?:\([^)]*\))?\s*[:.]?|\s*,\s*(?:руб\.?|р\.|₽|rub|usd|eur|\$|€)\s*\.?|"
+    r"\s+(?:к\s+оплате|с\s+ндс|без\s+ндс|с\s+учетом|с\s+учётом|включая|due|incl\.?|excl\.?)\b.*)\s*$"
+    r"|^\s*(?:в\s+т\.?\s*ч\.?|в\s+том\s+числе|including)\b",
+    re.IGNORECASE,
+)
 _TOTAL_MAYBE = re.compile(_WORD + r"(?:\s*:\s*\S|\s+(?:по|за|for|of)\b)", re.IGNORECASE)
 
 
@@ -153,14 +161,19 @@ def _without_totals(rows: list[dict[str, Any]], group_by: str | None, columns: l
 
 
 def _total_kind(row: dict[str, Any], group_by: str | None) -> str | None:
-    """By the row's label — its group, else its first text cell; a comment further on
-    («Всего: 2 поставки» beside the client) says nothing about the row."""
-    label = row.get(group_by) if group_by else next((v for v in list(row.values())[:3] if isinstance(v, str) and v.strip()), None)
+    """A cell that is just a totals label («Итого», «ИТОГО (руб.)»), wherever it stands
+    (in the date column, the client empty), makes it one for sure; a label with more
+    after it («Итого по месяцу», «Всего: 3») — maybe, by the row's label only: its group,
+    else its first text cell. A comment further on («Всего: 2 поставки» beside the
+    client) says nothing about the row."""
+    texts = [v for v in row.values() if isinstance(v, str) and v.strip()]
+    if any(_TOTAL_SURE.match(text) for text in texts):
+        return "sure"
+
+    group = row.get(group_by) if group_by else None
+    label = group if isinstance(group, str) and group.strip() else next(iter(texts), None)
     if not isinstance(label, str):
         return None
-
-    if _TOTAL_SURE.match(label):
-        return "sure"
 
     return "maybe" if _TOTAL_MAYBE.match(label) else None
 

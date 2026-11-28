@@ -347,3 +347,36 @@ async def test_text_that_starts_with_equals_is_written_as_text(settings, env, tm
 
     with pytest.raises(ToolError, match="набор полей"):
         await write_table(WriteInput(rows=[{"x": {"a": 1}}], output_name="dict.xlsx"), ctx)
+
+
+async def test_totals_with_units_or_what_to_pay_are_totals_wherever_they_stand(settings, env):
+    """«Итого к оплате», «Итого с НДС», «в т.ч. НДС», «ИТОГО (руб.)», «Итого, руб.»: 1620
+    instead of 300, and the chat said «Всего к оплате: 1620»; «Итого» in the date column
+    with the client empty made a group «—»."""
+    from internal_tools.xlsx.aggregate import Input, aggregate
+
+    _workbook(env / "workspace" / "pay.xlsx", [
+        ["Клиент", "Сумма"], ["Альфа", 100], ["Бета", 200], ["Итого к оплате", 300], ["Итого с НДС", 360],
+        ["в т.ч. НДС 20%", 60], ["ИТОГО (руб.)", 300], ["Итого, руб.", 300],
+    ])
+    _workbook(env / "workspace" / "dates.xlsx", [["Дата", "Клиент", "Сумма"], ["01.10", "Альфа", 100], ["02.10", "Бета", 200], ["Итого", None, 300]])
+    ctx = ToolContext(mode="chat", settings=settings, paths=WorkspacePaths(env / "workspace", settings.storage.data_dir))
+
+    paid = await aggregate(Input(inputs="pay.xlsx", sum_columns=["Сумма"]), ctx)
+    grouped = await aggregate(Input(inputs="dates.xlsx", sum_columns=["Сумма"], group_by="Клиент"), ctx)
+
+    assert (paid.rows, paid.totals) == (2, {"Сумма": 300})
+    assert grouped.totals == {"Сумма": 300} and [g.key for g in grouped.groups] == ["Бета", "Альфа"]
+
+
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-16-le", "utf-8", "cp1251"])
+def test_a_csv_in_any_office_encoding_is_read(tmp_path, encoding):
+    """Excel's «Unicode text» (UTF-16) failed with a raw csv error, and docs.read gave
+    text full of zero characters."""
+    from internal_tools.docs.reader import read_document
+
+    path = tmp_path / "export.csv"
+    path.write_bytes("Клиент\tСумма\r\nРомашка\t100\r\n".encode(encoding))
+
+    assert read_sheet(path)[1][0][0] == "Ромашка"
+    assert "Ромашка" in read_document(path) and "\x00" not in read_document(path)

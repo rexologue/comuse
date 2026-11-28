@@ -65,3 +65,14 @@ def test_a_card_says_yes_and_no_not_true_and_false():
     assert _format_card(mark["card"], {"account": "Test", "uids": [3], "seen": True, "flagged": False}, fallback="x", schema=mark["input_schema"]) == (
         "Пометить письма 3 в «Test»: прочитано — да, важное — нет"
     )
+
+
+@pytest.mark.parametrize(
+    ("expr", "text"),
+    [("0 9 1-7 * MON", "в первый понедельник месяца в 09:00"), ("0 9 8-14 * FRI", "во вторую пятницу месяца в 09:00"),
+     ("0 10 15-21 * WED", "в третью среду месяца в 10:00"), ("0 9 22-28 * TUE", "в четвёртый вторник месяца в 09:00")],
+)
+def test_the_nth_weekday_of_a_month_in_words(expr, text):
+    from common.cron import describe_schedule
+
+    assert describe_schedule("cron", expr) == text

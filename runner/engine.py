@@ -9,6 +9,7 @@ output, error and the tool's own lines, notifications, the end."""
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from datetime import date, datetime
 from typing import Any
@@ -25,7 +26,7 @@ from common.storage.models import Run, RunLog, Task, TaskVersion
 from common.storage.queries import run_detail
 from common.tools.definition import changed, down
 from common.tools.settings import resolve
-from common.utils import truncate, utcnow
+from common.utils import shrink, truncate, utcnow
 
 
 log = logging.getLogger("engine")
@@ -41,6 +42,11 @@ class _Stop(Exception):
 
         self.status = status
         self.reason = reason
+
+
+class _Nothing(_Stop):
+    """A step's on_empty: skip found nothing: the run has nothing to do — or, inside a
+    foreach, this item has; the next one may well have something."""
 
 
 class _Fail(Exception):
@@ -367,7 +373,17 @@ class _Walk:
 
             key = f"{prefix}{step.id}"
 
-            if step.when and not self._evaluate(step.when, ctx, key):
+            try:
+                needed = not step.when or self._evaluate(step.when, ctx, key)
+
+            except _Fail as e:
+                # A condition that does not evaluate is the step's error: its on_error decides.
+                ctx[step.id] = {"output": await self._handle_error(step, key, None, str(e), record=True)}
+                if self._item_failed(prefix, key):
+                    break
+                continue
+
+            if not needed:
                 self._finish(key, step, None, status="skipped", inputs=None, not_needed=True)
                 ctx[step.id] = {"output": None}
                 continue
@@ -380,11 +396,27 @@ class _Walk:
             ctx[step.id] = {"output": output}
             self.last_output = output
 
+            # Inside a foreach, a step that failed and was skipped by its own on_error
+            # leaves the item failed: the steps after it (the «processed» mark) are not
+            # done for it, so that the next run takes it again.
+            if self._item_failed(prefix, key):
+                break
+
+
+    def _item_failed(self, prefix: str, key: str) -> bool:
+        return prefix.endswith("].") and bool((self.state.done.get(key) or {}).get("error"))
+
 
     async def _foreach(self, step: Step, ctx: dict[str, Any], key: str) -> list[Any]:
         """on_error=skip: an item that fails is left (its error in its result) and the
         next goes on; on_empty: what an empty list means, as for a tool step."""
-        items = self._evaluate(step.foreach, ctx, key)
+        try:
+            items = self._evaluate(step.foreach, ctx, key)
+
+        except _Fail as e:
+            # The list does not evaluate (the step that makes it was skipped): on_error decides.
+            return await self._handle_error(step, key, None, str(e), record=True)
+
         if not isinstance(items, list):
             return await self._handle_error(step, key, None, f"foreach ожидает список, получено {type(items).__name__}", record=True)
 
@@ -393,7 +425,12 @@ class _Walk:
             inner = {**ctx, step.as_: item}
 
             try:
-                await self._steps(step.steps or [], inner, prefix=f"{key}[{i}].")
+                try:
+                    await self._steps(step.steps or [], inner, prefix=f"{key}[{i}].")
+
+                except _Nothing:
+                    pass  # nothing to do for this item; the next one goes on
+
                 # A step of the item that failed and was skipped by its own on_error: the
                 # item did not go well either, whatever its later steps did.
                 failed = next(
@@ -468,7 +505,7 @@ class _Walk:
 
         # skip: nothing to do this time, which is not a failure.
         self._finish(key, step, output, status="ok", inputs=args)
-        raise _Stop("succeeded", f"Шаг `{key}` ничего не нашёл — делать нечего")
+        raise _Nothing("succeeded", f"Шаг `{key}` ничего не нашёл — делать нечего")
 
 
     async def _handle_error(self, step: Step, key: str, args: dict[str, Any] | None, error: str, *, record: bool) -> Any:
@@ -611,7 +648,15 @@ def _is_empty(output: Any) -> bool:
 
 
 def _clip(output: Any) -> Any:
-    """Big outputs (document text) are logged cut."""
-    text = truncate(output, 20000)
+    """Big outputs (document text) are logged cut, field by field as the chat sees them:
+    a cut through the whole JSON lost what came after the long text — a letter's
+    attachments, the command's own `truncated`."""
+    text = json.dumps(output, ensure_ascii=False, default=str)
+    if len(text) < 20000:
+        return output
 
-    return output if len(text) < 20000 else {"truncated": text}
+    try:
+        return json.loads(shrink(output, 20000))
+
+    except ValueError:
+        return {"_cut": truncate(output, 20000)}

@@ -17,6 +17,8 @@ from typing import Any
 from jinja2 import StrictUndefined, TemplateError, TemplateRuntimeError, Undefined, meta
 from jinja2.sandbox import SandboxedEnvironment
 
+from common.utils import parse_number
+
 
 _SINGLE_EXPR = re.compile(r"^\s*\{\{(?P<expr>.*?)\}\}\s*$", re.DOTALL)
 
@@ -92,11 +94,15 @@ def format_date(value: Any, fmt: str = "%d.%m.%Y") -> str:
 
 def format_number(value: Any, decimals: int = 0) -> str:
     """1435500.0 → «1 435 500» (Russian grouping with a non-breaking space)."""
+    # As a table writes it: «1 234,50», «−200», «12,5%» (common/utils.parse_number).
     try:
-        number = float(value)
+        number = parse_number(value)
 
-    except (TypeError, ValueError):
+    except ValueError:
         raise ValueError(f"«{shorten(str(value))}» — не число") from None
+
+    if number is None:
+        raise ValueError(f"«{shorten(str(value))}» — не число")
     text = f"{number:,.{int(decimals)}f}".replace(",", "\u00a0")
 
     return text.replace(".", ",") if decimals else text
@@ -176,7 +182,9 @@ def render_str(text: str, ctx: dict[str, Any]) -> Any:
 
     match = _SINGLE_EXPR.match(text)
     if match and "{{" not in match.group("expr"):
-        return jsonable_lazy(evaluate(match.group("expr"), ctx))
+        # `| map('format_date')` is lazy: its filter runs only as the list is made.
+        with _as_template_error():
+            return jsonable_lazy(evaluate(match.group("expr"), ctx))
 
     with _as_template_error():
         return _ENV.from_string(text).render(ctx)
@@ -297,7 +305,8 @@ def jsonable(value: Any) -> Any:
             value._fail_with_undefined_error()
 
     if isinstance(value, (GeneratorType, map, filter, tuple)):
-        return [jsonable(item) for item in value]
+        with _as_template_error():
+            return [jsonable(item) for item in value]
 
     if isinstance(value, list):
         return [jsonable(item) for item in value]

@@ -8,6 +8,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 from common.tools import ToolError
+from common.utils import decode_text
 
 
 TEXT_SUFFIXES = {".txt", ".md", ".csv", ".json", ".log", ".xml", ".html", ".htm"}
@@ -128,9 +129,17 @@ def _paragraph_text(paragraph) -> str:
     pieces = []
     for node in paragraph.iter():
         tag = _tag(node)
+        # A text box is written twice, for new Word and for old (mc:Fallback): read once.
+        if tag == "Fallback" or any(_tag(parent) == "Fallback" for parent in node.iterancestors()):
+            continue
         if tag == "t":
             pieces.append(node.text or "")
         elif tag in ("tab", "br", "cr"):
+            pieces.append(" ")
+        elif tag == "noBreakHyphen":
+            pieces.append("-")
+        # A text box's own paragraphs inside this one: words apart, not glued.
+        elif tag == "p" and node is not paragraph:
             pieces.append(" ")
 
     return "".join(pieces)
@@ -206,14 +215,5 @@ def _read_pdf(path: Path) -> str:
 
 
 def _read_text(path: Path) -> str:
-    raw = path.read_bytes()
-
-    # Office exports on Russian Windows are often cp1251.
-    for encoding in ("utf-8-sig", "cp1251"):
-        try:
-            return raw.decode(encoding)
-
-        except UnicodeDecodeError:
-            continue
-
-    return raw.decode("utf-8", errors="replace")
+    # Office exports: UTF-8, UTF-16 («Unicode text» of Excel), cp1251 on Russian Windows.
+    return decode_text(path.read_bytes())

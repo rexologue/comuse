@@ -322,3 +322,56 @@ def test_a_forward_keeps_the_senders_names_for_its_files(monkeypatch):
     monkeypatch.setattr(imap_smtp._imap, "__exit__", lambda self, *exc: None)
 
     assert [part.get_filename() for part in _forward().iter_attachments()] == ["COM1.txt"]
+
+
+def test_a_letter_attached_goes_as_a_letter(tmp_path):
+    """inner.eml came back as 516 bytes of base64 text: message/rfc822 with base64."""
+    from email import message_from_bytes, policy
+
+    inner = tmp_path / "inner.eml"
+    inner.write_bytes("Subject: Акт\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>тело</p>".encode())
+
+    message = imap_smtp.build_message({"email": "me@company.ru"}, to=["me@company.ru"], cc=[], subject="s", body="b", attachments=[inner])
+    [part] = list(message_from_bytes(message.as_bytes(), policy=policy.default).iter_attachments())
+
+    assert part.get_content_type() == "message/rfc822" and part.get_filename() == "inner.eml"
+    assert part.get_content()["Subject"] == "Акт"
+
+
+def test_a_connection_the_server_dropped_is_said_in_words_and_a_read_is_tried_again(monkeypatch):
+    """«Сбой `mail.search`: abort('command: UID => problems with connection')», and the
+    run failed on a drop an immediate rerun did not have."""
+    import imaplib
+
+    class Conn:
+        def logout(self):
+            pass
+
+        def shutdown(self):
+            pass
+
+    box = imap_smtp._imap({"imap_host": "imap.example.test"}, "")
+    box.conn = Conn()
+
+    dropped = imaplib.IMAP4.abort("command: UID => problems with connection")
+    with pytest.raises(imap_smtp.ConnectionLost, match="Соединение с почтовым сервером imap.example.test оборвалось"):
+        box.__exit__(type(dropped), dropped, None)
+
+    # A read is tried once more; a second drop is said in words.
+    tries = []
+
+    class Cut:
+        def __init__(self, config, secret):
+            pass
+
+        def __enter__(self):
+            tries.append(1)
+            raise imap_smtp.ConnectionLost("Соединение с почтовым сервером imap.example.test оборвалось: EOF")
+
+        def __exit__(self, *exc):
+            return None
+
+    monkeypatch.setattr(imap_smtp, "_imap", Cut)
+    with pytest.raises(ToolError, match="оборвалось"):
+        imap_smtp.folder_list({"imap_host": "imap.example.test"}, "")
+    assert len(tries) == 2

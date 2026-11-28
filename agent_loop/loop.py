@@ -91,6 +91,18 @@ _LIMIT = (
 _LIMIT_FALLBACK = "Я сделал много шагов подряд и остановился: {done}. Напишите, продолжать ли."
 _NUDGE = "Ты остановился без ответа. Продолжи работу инструментами или коротко сообщи пользователю результат."
 
+# A reply that says something is being done, with no call to do it: the turn would end
+# and nothing happen («Записываю файл…» — and no fs.write).
+_DOING = re.compile(
+    r"(?:^|[.!?…]\s+|\n)(?:сейчас\s+)?(?:записываю|отправляю|перемещаю|перекладываю|копирую|создаю|читаю|ищу|"
+    r"считаю|запускаю|приступаю|начинаю|делаю|сейчас\s+(?:запишу|отправлю|сделаю|посмотрю|проверю|прочитаю|найду))\b",
+    re.IGNORECASE,
+)
+_NUDGE_DOING = (
+    "Ты написал, что делаешь это, но не вызвал ни одной команды — так ничего не произойдёт. Вызови нужную команду "
+    "сейчас (если она спрашивает разрешения, пользователь увидит вопрос) или скажи пользователю, чего ты делать не будешь."
+)
+
 
 @dataclass(slots=True)
 class TurnResult:
@@ -156,19 +168,20 @@ class AgentLoop:
         tools = [to_function(m) for m in manifests] + meta_tools.DEFINITIONS
 
         result = TurnResult(session_id=session_id, content="")
-        nudged = False
+        nudged: str | None = None
         # The calls of this turn that failed, by what was called: the same call again
         # would fail the same way, and a turn of fifteen such calls says nothing.
         failed: dict[str, str] = {}
 
         for _ in range(tunables.get("agent_max_iterations")):
             # Turn-local only: the nudge never becomes part of the stored chat.
-            reply = await self._step(session_id, manifests, tools, [{"role": "user", "content": _NUDGE}] if nudged else [])
+            reply = await self._step(session_id, manifests, tools, [{"role": "user", "content": nudged}] if nudged else [])
             tool_calls = _normalize_calls(reply.get("tool_calls") or [])
 
-            # An empty reply with no calls means the model stalled mid-task; ask once more.
-            if not tool_calls and not reply["content"] and not nudged:
-                nudged = True
+            # An empty reply with no calls means the model stalled mid-task; one that says
+            # «записываю…» and calls nothing, that it forgot to: once more, either way.
+            if not tool_calls and not nudged and (not reply["content"] or _DOING.search(reply["content"])):
+                nudged = _NUDGE if not reply["content"] else _NUDGE_DOING
                 continue
 
             # What the client gets is what is stored: the client's copy of the chat must

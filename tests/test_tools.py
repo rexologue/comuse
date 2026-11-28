@@ -254,6 +254,11 @@ async def test_a_name_with_no_extension_is_a_folder_to_move_into(settings):
     (workspace / "Входящие" / "c.pdf").write_bytes(b"%PDF")
     assert (await move_file(Input(src="Входящие/c.pdf", dst="Сверка 29.10"), ctx)).path == "Сверка 29.10/c.pdf"
 
+    # Nor is «.Q3» or «.final»: a folder, not the PDF renamed without its type.
+    for name, folder in (("d.pdf", "Счета 2026.Q3"), ("e.pdf", "Акты v1.final")):
+        (workspace / "Входящие" / name).write_bytes(b"%PDF")
+        assert (await move_file(Input(src=f"Входящие/{name}", dst=folder), ctx)).path == f"{folder}/{name}"
+
 
 async def test_fs_list_stays_in_its_folder(settings, tmp_path):
     from common import tunables
@@ -276,6 +281,23 @@ async def test_fs_list_stays_in_its_folder(settings, tmp_path):
     # A link out of the workspace is left out, the rest is listed.
     listed = await list_files(Input(), ctx)
     assert [f.path for f in listed.files] == ["a.txt"]
+
+
+async def test_a_mask_is_read_as_people_mean_it(settings):
+    """«*.pdf» missed SCAN01.PDF and «Отчёт [final]*» found nothing: a task with on_empty:
+    skip would quietly do nothing."""
+    from common import tunables
+    from common.tools import ToolContext
+    from executor.paths import WorkspacePaths
+    from internal_tools.fs.list import Input, list_files
+
+    workspace = tunables.get("workspace_dir")
+    for name in ("SCAN01.PDF", "scan02.pdf", "Отчёт [final] #1.txt", "Отчёт f.txt"):
+        (workspace / name).write_text("x")
+    ctx = ToolContext(mode="chat", settings=settings, paths=WorkspacePaths(workspace, settings.storage.data_dir))
+
+    assert [f.path for f in (await list_files(Input(pattern="*.pdf"), ctx)).files] == ["SCAN01.PDF", "scan02.pdf"]
+    assert [f.path for f in (await list_files(Input(pattern="Отчёт [final]*"), ctx)).files] == ["Отчёт [final] #1.txt"]
 
 
 def test_a_template_with_two_tables_fills(tmp_path):

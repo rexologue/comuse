@@ -510,8 +510,11 @@ class UpstreamToolSpec:
 
 
     async def prepare(self) -> None:
-        """A server that went away is started again before the call's timeout starts."""
-        await self.upstream.ensure_running()
+        """A server that went away is started again before the call's timeout starts.
+        Not the catalog's for a plugin with accounts: a call runs on its account's own
+        server (started by the call), and the catalog's being down is no reason to fail it."""
+        if self.upstream.manifest.account is None:
+            await self.upstream.ensure_running()
 
 
     def check(self, inp: dict[str, Any], ctx: ToolContext) -> None:

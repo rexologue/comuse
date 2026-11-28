@@ -181,6 +181,15 @@ def _days(dom: str, month: str, dow: str) -> str | None:
         return None
 
     if dow != "*":
+        # The scheduler runs it when both the day and the weekday fit (cron: either): days
+        # 1-7 and a Monday is the first Monday of the month.
+        nth = {"1-7": "первый", "8-14": "второй", "15-21": "третий", "22-28": "четвёртый"}
+        if dom in nth and dow in _DAY_TO:
+            day = _DAY_TO[dow]
+            # «в первую среду», «во второй понедельник».
+            feminine = day in ("среду", "пятницу", "субботу")
+            word = {"первый": "первую", "второй": "вторую", "третий": "третью", "четвёртый": "четвёртую"}[nth[dom]] if feminine else nth[dom]
+            return f"{'во' if word.startswith('вт') else 'в'} {word} {day} месяца"
         return None
 
     if dom.lower() == "last":

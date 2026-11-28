@@ -223,3 +223,27 @@ def parse_number(value: Any) -> float | None:
 
     # «(−50)» is −50 written twice over, not +50.
     return -abs(number) if negative else number
+
+
+def decode_text(raw: bytes) -> str:
+    """Text a file holds, in the encodings office exports come in: UTF-8 (with or without
+    a BOM), UTF-16 (Excel's «Unicode text», with its BOM or by its zero bytes), and
+    cp1251 (Russian Windows). cp1251 «reads» any bytes, so UTF-16 is told first."""
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw.decode("utf-16")
+
+    # Text has no zero bytes; UTF-16 has one in every Latin letter, digit, tab and line
+    # break (Cyrillic has none, so their share says nothing).
+    head = raw[:4096]
+    if 0 in head:
+        # Zeros on the odd bytes: little-endian (Windows); on the even ones: big-endian.
+        return raw.decode("utf-16-le" if head[1::2].count(0) >= head[::2].count(0) else "utf-16-be", errors="replace")
+
+    for encoding in ("utf-8-sig", "cp1251"):
+        try:
+            return raw.decode(encoding)
+
+        except UnicodeDecodeError:
+            continue
+
+    return raw.decode("utf-8", errors="replace")

@@ -369,3 +369,26 @@ async def test_accounts_changed_at_once_leave_no_process_behind(setup, settings)
 
     assert processes() == alone
     assert (await _whoami(runtime, "zz")).status == "ok"
+
+
+async def test_an_account_its_server_does_not_start_with_takes_only_itself_down(setup, monkeypatch):
+    """A wrong token, checked at the server's start, on the account that sorts first: the
+    plugin was down for every account, a task of another one refused."""
+    from common.tools import ToolError
+
+    runtime, plugins, account = setup
+    account("zz", host="z.test")
+    connect = plugins.registry.connect
+
+    async def picky(upstream, **kw):
+        if (upstream.account_key or "").startswith("aa_bad:"):
+            raise ToolError("Сервер «demo» не запустился: неверный токен")
+        return await connect(upstream, **kw)
+
+    monkeypatch.setattr(plugins.registry, "connect", picky)
+    account("aa_bad", host="bad.test")
+    await plugins.account_changed("demo_kind", "aa_bad")
+
+    state = await plugins.state("demo")
+    assert state["running"] is True and "«aa_bad»" in state["error"]
+    assert (await _whoami(runtime, "zz")).output["host"] == "z.test"

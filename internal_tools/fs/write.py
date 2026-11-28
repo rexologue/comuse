@@ -22,17 +22,23 @@ class Output(ToolOutput):
     size: int
 
 
+def _check(inp: Input, ctx: ToolContext) -> None:
+    """Asked before the chat's question: «записать?» about a file that is there is a «да»
+    that fails."""
+    if ctx.write_path(inp.path).exists() and not inp.overwrite:
+        raise ToolError(f"Файл `{inp.path}` уже существует: заменить его — overwrite=true (прежний текст пропадёт), или другое имя")
+
+
 @tool(
     name="fs.write",
     title="Записать текстовый файл",
     card="Записать текст в «{path}»; заменить, если файл уже есть: {overwrite}",
     description="Write a UTF-8 text file (txt, md, csv) into the workspace. An existing file is replaced only with overwrite=true.",
+    check=_check,
 )
 async def write_file(inp: Input, ctx: ToolContext) -> Output:
     path = ctx.write_path(inp.path)
-
-    if path.exists() and not inp.overwrite:
-        raise ToolError(f"Файл `{inp.path}` уже существует: заменить его — overwrite=true (прежний текст пропадёт), или другое имя")
+    _check(inp, ctx)
 
     if ctx.dry_run:
         ctx.log(f"Пробный запуск: записал бы в «{ctx.to_ref(path)}» текст ({len(inp.content)} симв.){', заменив файл' if path.exists() else ''}")

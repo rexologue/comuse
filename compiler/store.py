@@ -62,6 +62,10 @@ def add_version(
     session_id: str | None,
     tools: dict[str, dict[str, Any]],
 ) -> TaskVersion:
+    # An archived task waits for nothing: an edit of it would be a draft nobody is asked about.
+    if get_task(task_id).status == "archived":
+        raise ApiError(status_code=409, message="Задача в архиве: правок она не принимает")
+
     # The change was made on `parent`, maybe minutes ago (the model was thinking): an edit
     # saved meanwhile must not be superseded unseen.
     if base_version(task_id).id != parent.id:
@@ -176,6 +180,9 @@ def approve(task_id: str, version_id: str, catalog: dict[str, dict[str, Any]]) -
         if version.status != "draft":
             raise ApiError(status_code=409, message=f"Version is {version.status}, only drafts can be approved")
 
+        if task.status == "archived":
+            raise ApiError(status_code=409, message="Задача в архиве: её версии не одобряются")
+
         # The user approves the tools the draft shows: one changed since is another task.
         stale = changed(version.tools, TaskSpec.model_validate(version.spec).tools(), catalog)
         if stale:
@@ -274,6 +281,14 @@ def set_status(task_id: str, action: str) -> Task:
             raise ApiError(status_code=409, message=f"Cannot {action} a task that is {task.status}")
 
         task.status = target
+
+        # Nobody waits for an archived task: its drafts are closed, not left to approve —
+        # approving one would bring the task (and its schedule) back unasked.
+        if target == "archived":
+            db.query(TaskVersion).filter(TaskVersion.task_id == task_id, TaskVersion.status == "draft").update(
+                {"status": "cancelled"}, synchronize_session=False
+            )
+
         db.commit()
 
     return task

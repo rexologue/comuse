@@ -301,3 +301,17 @@ def test_what_the_scheduler_would_drop_in_days_of_week_is_named(expr, says):
     have run it every Monday, «MON-FRI/2» every weekday."""
     errors = _bad(lambda s: s["trigger"].update(expr=expr))
     assert re.search(says, errors[0]) and "не числами" not in errors[0]
+
+
+@pytest.mark.parametrize(
+    ("change", "says"),
+    [
+        (lambda s: s.update(variables={"label": "Отчёт за {{ start }}", "start": "{{ today | start_of_week }}"}), "переменные ниже"),
+        (lambda s: s["steps"][0].update(id="today"), "«today»: это имя занято"),
+        (lambda s: s.update(variables={"range": "1"}), "«range»: это имя занято"),
+        (lambda s: s.update(variables={s["steps"][0]["id"]: "1"}), "и переменная, и шаг"),
+    ],
+)
+def test_names_that_would_hide_or_come_too_late_are_refused(change, says):
+    errors = _bad(change)
+    assert any(says in error for error in errors), errors

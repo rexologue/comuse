@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from datetime import date, datetime, timedelta
 from pathlib import PurePosixPath
 
@@ -58,7 +59,11 @@ async def list_files(inp: Input, ctx: ToolContext) -> Output:
 
 
 def _scan(folder, pattern: str, recursive: bool, since: date | None, until: date | None, ctx: ToolContext) -> list[FileInfo]:
-    matches = folder.rglob(pattern) if recursive else folder.glob(pattern)
+    # As people mean a mask: «*.pdf» finds «SCAN01.PDF» too, and «Отчёт [final]*» is the
+    # name with brackets, not a set of letters — a mask finding nothing silently would
+    # make a task (on_empty: skip) quietly do nothing.
+    literal = re.sub(r"[\[\]]", lambda m: f"[{m.group(0)}]", pattern)
+    matches = folder.rglob(literal, case_sensitive=False) if recursive else folder.glob(literal, case_sensitive=False)
     files: list[FileInfo] = []
 
     for path in sorted(matches):

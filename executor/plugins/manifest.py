@@ -22,7 +22,9 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from common.tools.fields import PATH_ARG
 
 
-NAME_PATTERN = r"^[a-z][a-z0-9_]{0,40}$"
+# No «__»: it is how a command's name reaches the model («group.tool» → «group__tool»),
+# and «st4__dd» would come back as «st4.dd».
+NAME_PATTERN = r"^[a-z](?:_?[a-z0-9]){0,30}_?$"
 
 Confirm = bool | Literal["always"]
 

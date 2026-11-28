@@ -136,3 +136,25 @@ async def test_a_check_runs_nothing_and_says_what_the_tool_would_refuse(settings
 
     assert refused.status == "error" and "не разрешены: x@evil.com" in refused.error
     assert fine.status == "ok" and ran == []
+
+
+@pytest.mark.parametrize(
+    ("tool", "args", "says"),
+    [
+        ("fs.write", {"path": "a1.txt", "content": "новое"}, "уже существует"),
+        ("fs.move", {"src": "нет_такого.txt", "dst": "архив/"}, "не найден"),
+        ("fs.copy", {"src": "a1.txt", "dst": "b1.txt"}, "уже существует"),
+    ],
+)
+async def test_a_file_command_says_before_the_question_what_would_fail(settings, tool, args, says):
+    """«Записать ST4-1/a1.txt?» about a file that is there; «да» — and it failed."""
+    from common import tunables
+
+    workspace = tunables.get("workspace_dir")
+    (workspace / "a1.txt").write_text("старое")
+    (workspace / "b1.txt").write_text("другое")
+
+    response = await _runtime(settings).execute(ExecuteRequest(tool=tool, args=args, context=ExecContext(mode="chat", check=True)))
+
+    assert response.status == "error" and says in response.error
+    assert (workspace / "a1.txt").read_text() == "старое"
