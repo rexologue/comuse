@@ -491,3 +491,40 @@ def test_a_run_a_restart_cut_off_ends_its_log(settings):
     _close_interrupted_runs()
 
     assert [(e["kind"], e["status"]) for e in run_log("run_1")] == [("end", "failed")]
+
+
+@pytest.mark.parametrize(
+    ("args", "says"),
+    [
+        ({"folder": "{{ ex.output.day | format_date('%Y-%m') }}"}, "«в среду» — не дата"),       # a filter on a value it cannot take
+        ({"folder": "{{ ex.output.rows }}"}, "rows"),                                          # an optional field the step left out
+        ({"folder": "{{ [ex.output.rows] }}"}, "rows"),                                        # …inside a list the expression makes
+    ],
+)
+async def test_a_template_that_fails_on_its_value_fails_the_step_not_the_run(settings, args, says):
+    """«Сбой исполнителя: ValueError(...)», no record of the step and on_error ignored."""
+    spec = {
+        "title": "Папка",
+        "steps": [
+            {"id": "ex", "tool": "llm.extract", "args": {}},
+            {"id": "files", "tool": "fs.list", "args": args, "on_error": "skip"},
+            {"id": "after", "tool": "fs.list", "args": {"folder": "Отчёты"}},
+        ],
+    }
+    main = FakeMain({
+        "llm.extract": lambda a, ctx: {"output": {"day": "в среду"}},
+        "fs.list": lambda a, ctx: {"output": {"files": [{"path": "Отчёты/a.txt"}]}},
+    })
+
+    run = await RunEngine(main).execute(_make_run(spec))
+
+    assert run["status"] != "failed" and "Сбой исполнителя" not in (run.get("error") or "")
+    assert [c["args"]["folder"] for c in main.calls if c["tool"] == "fs.list"] == ["Отчёты"]
+    assert any(says in str(entry) for entry in run_log("run_1"))
+
+
+def test_a_date_as_people_write_it_is_a_date():
+    from common import templating
+
+    assert templating.render_str("{{ d | format_date('%Y-%m-%d') }}", {"d": "25.10.2026"}) == "2026-10-25"
+    assert templating.render_str("{{ d | add_days(1) }}", {"d": "2026-10-25"}).isoformat() == "2026-10-26"

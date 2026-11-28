@@ -185,6 +185,7 @@ async def test_the_chat_sees_accounts_runs_drafts_and_settings():
                 "/accounts": {"accounts": [{"name": "Test", "kind": "imap_smtp", "config": {"email": "oki@umail.com"}}]},
                 "/tasks": {"tasks": [{"id": "task_1", "title": "Итоги", "status": "active", "schedule": "по будням в 09:00", "cards": [{"text": "Для каждого файла", "children": [{"text": "Прочитать «‹f›»"}]}], "settings": {"mail": {"send_directly": True}}}]},
                 "/approvals": {"approvals": [{"task_id": "task_1", "version_id": "ver_2", "summary": "черновик", "cards": []}]},
+                "/tasks/task_1/settings": {"lines": ["Отправлять письма сразу: включено."]},
                 "/tasks/task_1/runs?include_empty=true": {"runs": [{"id": "run_9", "status": "failed", "dry_run": False, "trigger": "cron", "started_at": "t", "finished_at": "t", "error": "нет папки"}]},
             }[path]
 
@@ -193,7 +194,7 @@ async def test_the_chat_sees_accounts_runs_drafts_and_settings():
     runs = await meta_tools.call(Main(), "ses", "task_runs", {"task_id": "task_1"})
 
     assert accounts["output"] == [{"name": "Test", "kind": "imap_smtp", "address": "oki@umail.com"}]
-    assert tasks["output"][0]["draft"]["version_id"] == "ver_2" and tasks["output"][0]["settings"] == {"mail": {"send_directly": True}}
+    assert tasks["output"][0]["draft"]["version_id"] == "ver_2" and tasks["output"][0]["settings"] == ["Отправлять письма сразу: включено."]
     # Steps by their text: the list of every task must fit what the model sees.
     assert tasks["output"][0]["steps"] == ["Для каждого файла", "  Прочитать «‹f›»"]
     assert runs["output"][0]["run_id"] == "run_9" and runs["output"][0]["error"] == "нет папки"

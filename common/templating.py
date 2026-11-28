@@ -9,11 +9,12 @@ from __future__ import annotations
 
 import inspect
 import re
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 from types import GeneratorType
 from typing import Any
 
-from jinja2 import StrictUndefined, TemplateError, meta
+from jinja2 import StrictUndefined, TemplateError, TemplateRuntimeError, Undefined, meta
 from jinja2.sandbox import SandboxedEnvironment
 
 
@@ -31,7 +32,16 @@ def _as_date(value: Any) -> date:
     if isinstance(value, date):
         return value
 
-    return date.fromisoformat(str(value)[:10])
+    # As commands give dates (2026-10-25), and as people and documents write them
+    # (25.10.2026).
+    text = str(value).strip()
+    for parse in (lambda t: date.fromisoformat(t[:10]), lambda t: datetime.strptime(t[:10], "%d.%m.%Y").date()):
+        try:
+            return parse(text)
+        except ValueError:
+            pass
+
+    raise ValueError(f"«{shorten(text)}» — не дата: нужна дата вида 2026-10-25 или 25.10.2026")
 
 
 def start_of_week(value: Any) -> date:
@@ -82,7 +92,11 @@ def format_date(value: Any, fmt: str = "%d.%m.%Y") -> str:
 
 def format_number(value: Any, decimals: int = 0) -> str:
     """1435500.0 → «1 435 500» (Russian grouping with a non-breaking space)."""
-    number = float(value)
+    try:
+        number = float(value)
+
+    except (TypeError, ValueError):
+        raise ValueError(f"«{shorten(str(value))}» — не число") from None
     text = f"{number:,.{int(decimals)}f}".replace(",", "\u00a0")
 
     return text.replace(".", ",") if decimals else text
@@ -164,16 +178,42 @@ def render_str(text: str, ctx: dict[str, Any]) -> Any:
     if match and "{{" not in match.group("expr"):
         return jsonable_lazy(evaluate(match.group("expr"), ctx))
 
-    return _ENV.from_string(text).render(ctx)
+    with _as_template_error():
+        return _ENV.from_string(text).render(ctx)
 
 
 def evaluate(expr: str, ctx: dict[str, Any]) -> Any:
-    """Evaluate a bare expression; `{{ … }}` around it is tolerated."""
+    """Evaluate a bare expression; `{{ … }}` around it is tolerated. A name or field
+    that is not there is an error, as it is in a rendered string."""
     match = _SINGLE_EXPR.match(expr)
     if match:
         expr = match.group("expr")
 
-    return _ENV.compile_expression(expr.strip(), undefined_to_none=False)(**ctx)
+    with _as_template_error():
+        value = _ENV.compile_expression(expr.strip(), undefined_to_none=False)(**ctx)
+        if isinstance(value, Undefined):
+            value._fail_with_undefined_error()
+
+        return value
+
+
+@contextmanager
+def _as_template_error():
+    """A filter that fails on its value (format_date on «abc», int on a list) fails the
+    template, as a missing name does: whoever renders it catches TemplateError only, and
+    anything else would take down the whole run instead of the step."""
+    try:
+        yield
+
+    except TemplateError:
+        raise
+
+    except Exception as e:
+        raise TemplateRuntimeError(str(e) or type(e).__name__) from e
+
+
+def shorten(text: str, limit: int = 60) -> str:
+    return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
 def referenced_names(value: Any) -> set[str]:
@@ -250,6 +290,11 @@ def jsonable(value: Any) -> Any:
     generators in Jinja) become lists before a value leaves the runner."""
     if isinstance(value, (datetime, date)):
         return value.isoformat()
+
+    # A field not there, inside a list or dict the expression made.
+    if isinstance(value, Undefined):
+        with _as_template_error():
+            value._fail_with_undefined_error()
 
     if isinstance(value, (GeneratorType, map, filter, tuple)):
         return [jsonable(item) for item in value]

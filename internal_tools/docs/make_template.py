@@ -139,6 +139,20 @@ def _check(document, fields: list[TemplateField], tables: list[TemplateTable]) -
             )
             continue
 
+        # A table inside a data row: the loop copies it into its own rows, and docxtpl then
+        # takes an inner row for the outer one — the filled document loses its rows and
+        # all below. Refused, not made into a template that destroys what it fills.
+        nested = [
+            str(i + 1) for i, row in enumerate(rows)
+            if spec.header_rows <= i < len(rows) - spec.footer_rows and next(row._tr.iter("{*}tbl"), None) is not None
+        ]
+        if nested:
+            problems.append(
+                f"T{spec.table}: в строках данных {', '.join(nested)} вложенная таблица — такие строки повторить нельзя. "
+                "Не размечай эту таблицу (её текст можно сделать полями) или убери вложенную таблицу из примера"
+            )
+            continue
+
         width = len(rows[spec.header_rows].cells)
         if len(spec.columns) > width:
             problems.append(f"T{spec.table}: колонок {width}, а ключей {len(spec.columns)}")

@@ -15,12 +15,20 @@ from jsonschema import Draft202012Validator
 from common.errors import ApiError
 from common.schemas.task import TaskSpec
 from common.tools.settings import changed, tool_group
+from compiler.cards import renames
 
 
-def sync(current: dict[str, Any], spec: TaskSpec, catalog: dict[str, dict[str, Any]]) -> dict[str, Any]:
+def sync(
+    current: dict[str, Any],
+    spec: TaskSpec,
+    catalog: dict[str, dict[str, Any]],
+    renamed: dict[str, str] | None = None,
+) -> dict[str, Any]:
     """What the user changed, for a new version of the task: kept for the tools it still
-    runs, and for each step that is still there with the same tool."""
+    runs, and for each step that is still there with the same tool — under its new id
+    when it was renamed (`renamed`: {new id: old id}, compiler/cards.py:renames)."""
     steps = _steps(spec)
+    renamed = renamed or {}
     out: dict[str, Any] = {}
 
     for tool, properties in _schemas(spec, catalog).items():
@@ -31,7 +39,13 @@ def sync(current: dict[str, Any], spec: TaskSpec, catalog: dict[str, dict[str, A
                 continue
 
             level = {"all": levels["all"]} if "all" in levels else {}
-            own = {step: value for step, value in (levels.get("steps") or {}).items() if step in steps[tool]}
+            values = levels.get("steps") or {}
+            own = {}
+            for step in steps[tool]:
+                if step in values:
+                    own[step] = values[step]
+                elif renamed.get(step) in values and renamed[step] not in steps[tool]:
+                    own[step] = values[renamed[step]]
             if own:
                 level["steps"] = own
             if level:
@@ -41,6 +55,40 @@ def sync(current: dict[str, Any], spec: TaskSpec, catalog: dict[str, dict[str, A
             out.setdefault(tool_group(tool), {})[tool] = kept
 
     return out
+
+
+def lost(current: dict[str, Any], old: TaskSpec, new: TaskSpec, catalog: dict[str, dict[str, Any]]) -> list[str]:
+    """The steps' own values that do not pass from `old` to `new` while the tool still
+    runs there: the steps doing its work now run on the task's value. In words, for the
+    diff the user approves."""
+    renamed = renames(old, new)
+    old_steps, new_steps = _steps(old), _steps(new)
+    kept = sync(current, new, catalog, renamed)
+    out = []
+
+    for tool, properties in _schemas(new, catalog).items():
+        task_level = changed(kept, tool)
+
+        for field, levels in changed(current, tool).items():
+            if field not in properties:
+                continue
+
+            for step, value in (levels.get("steps") or {}).items():
+                if step not in old_steps.get(tool, []) or step in new_steps[tool] or step in renamed.values():
+                    continue
+
+                title = properties[field].get("title") or field
+                task_value = (task_level.get(field) or {}).get("all", properties[field].get("default"))
+                out.append(
+                    f"своя настройка «{title}» шага {step} ({_words(value)}) пропадёт вместе с шагом; "
+                    f"шаги {', '.join(new_steps[tool])} берут значение задачи: {_words(task_value)}"
+                )
+
+    return out
+
+
+def _words(value: Any) -> str:
+    return ("включено" if value else "выключено") if isinstance(value, bool) else str(value)
 
 
 def apply(current: dict[str, Any], changes: list[dict[str, Any]], spec: TaskSpec, catalog: dict[str, dict[str, Any]]) -> dict[str, Any]:
@@ -124,17 +172,20 @@ def view(current: dict[str, Any], spec: TaskSpec, catalog: dict[str, dict[str, A
 
 
 def lines(settings_view: list[dict[str, Any]]) -> list[str]:
-    """The task-wide values in words, for the agent to tell the user: «Отправлять письма
-    сразу: выключено (по умолчанию). …» — a bare false next to the title reads as the
-    opposite to a model."""
+    """The values in words, for the agent to tell the user: «Отправлять письма сразу:
+    выключено (по умолчанию). …» — a bare false next to the title reads as the opposite
+    to a model — and a line for each step with a value of its own."""
     out = []
 
     for tool in settings_view:
         for field in tool["fields"]:
             value = field["default"] if field["all"] is None else field["all"]
-            state = ("включено" if value else "выключено") if isinstance(value, bool) else str(value)
             origin = " (по умолчанию)" if field["all"] is None else ""
-            out.append(f"{field['title']}: {state}{origin}. {field['description']}".strip())
+            out.append(f"{field['title']}: {_words(value)}{origin}. {field['description']}".strip())
+
+            for step in field["steps"]:
+                if step["value"] is not None:
+                    out.append(f"{field['title']} — шаг «{step['card']}» ({step['step']}): {_words(step['value'])}, своё значение шага")
 
     return out
 

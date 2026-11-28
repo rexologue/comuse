@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+import pytest
+
 from agent_loop import history
 from agent_loop.loop import AgentLoop
 from common.tools import discover
@@ -103,7 +105,7 @@ async def test_a_no_is_not_a_yes_whatever_the_model_makes_of_it(settings):
 
     asked = await loop._dispatch(session_id, message_id, _call("mail.send", SEND), {})
 
-    for answer in ("нет", "Нет, не надо", "не отправляй пока", "отмена", "стоп"):
+    for answer in ("нет", "Нет, не надо", "не отправляй пока", "отмена", "стоп", "Нет.", "неа", "Ни в коем случае", "Не отправляйте!"):
         history.add_message(session_id, "user", answer)
         refused = await loop._confirm(session_id, {"action_id": asked["action_id"]})
         assert refused["status"] == "error" and "отказался" in refused["error"]
@@ -113,6 +115,40 @@ async def test_a_no_is_not_a_yes_whatever_the_model_makes_of_it(settings):
     # The latest answer decides: a yes after the no.
     history.add_message(session_id, "user", "ладно, отправляй")
     assert (await loop._confirm(session_id, {"action_id": asked["action_id"]}))["status"] == "ok"
+
+
+@pytest.mark.parametrize("answer", ["не вопрос, давай", "Не возражаю", "Нет проблем, отправляй", "не против"])
+async def test_a_yes_that_starts_with_a_no_is_a_yes(settings, answer):
+    """The model read it as consent and called action_confirm: it was right."""
+    loop = _loop()
+    session_id, message_id = _asking_turn()
+
+    asked = await loop._dispatch(session_id, message_id, _call("mail.send", SEND), {})
+    history.add_message(session_id, "user", answer)
+
+    assert (await loop._confirm(session_id, {"action_id": asked["action_id"]}))["status"] == "ok"
+
+
+@pytest.mark.parametrize("answer", ["Нет, только первое", "нет-нет, всё правильно, отправляй", "не забудь вложение"])
+async def test_an_answer_that_starts_with_a_no_and_says_more_is_asked_again(settings, answer):
+    """«Нет, только первое» with two letters waiting: the first is neither sent nor called
+    refused — the model asks about each by name, and the plain answer decides."""
+    loop = _loop()
+    session_id, message_id = _asking_turn()
+
+    first = await loop._dispatch(session_id, message_id, _call("mail.send", SEND), {})
+    second = await loop._dispatch(session_id, message_id, _call("mail.send", {**SEND, "subject": "Другое"}), {})
+    history.add_message(session_id, "user", answer)
+
+    for asked in (first, second):
+        unclear = await loop._confirm(session_id, {"action_id": asked["action_id"]})
+        assert unclear["status"] == "error" and "Пользователь отказался" not in unclear["error"] and "ещё раз" in unclear["error"]
+
+    assert loop.main.executed == []
+
+    history.add_message(session_id, "user", "да")
+    assert (await loop._confirm(session_id, {"action_id": first["action_id"]}))["status"] == "ok"
+    assert [c["args"]["subject"] for c in loop.main.executed] == ["Отчёт"]
 
 
 async def test_invalid_external_call_is_reported_before_asking(settings):

@@ -56,9 +56,14 @@ class LLMClient:
         timeout: float | httpx.Timeout,
         no_proxy: bool = True,
         max_retries: int = 2,
+        name: str | None = None,
     ):
 
         self.base_url    = base_url
+        # What errors call the server: its provider's name. Errors reach the chat and the
+        # runs' logs, the server's address must not; a one-off check (no name) is of the
+        # address its user has just typed, and says it.
+        self.name        = f"LLM provider `{name}`" if name else f"LLM at {base_url}"
         self.api_key     = api_key
         self.timeout     = timeout
         self.max_retries = max_retries
@@ -106,7 +111,7 @@ class LLMClient:
         except (KeyError, TypeError) as e:
             raise ApiError(
                 status_code=502,
-                message=f"Unexpected response structure from {self.models_route}",
+                message=f"Unexpected response structure from {self.name} (models)",
                 details={"base_message": str(e)},
             ) from e
 
@@ -274,10 +279,11 @@ class LLMClient:
 
             except httpx.RequestError as e:
                 if attempt >= self.max_retries:
+                    log.warning("cannot reach %s: %r", url, e)
                     raise ApiError(
                         status_code=503,
-                        message=f"Cannot reach LLM at {url}",
-                        details={"error": repr(e)},
+                        message=f"Cannot reach {self.name}",
+                        details={"error": self._unnamed(repr(e))},
                     ) from e
 
                 await asyncio.sleep(_RETRY_BACKOFF_SEC * (attempt + 1))
@@ -295,9 +301,17 @@ class LLMClient:
         except ValueError as e:
             raise ApiError(
                 status_code=502,
-                message=f"Cannot decode LLM response from {url}",
-                details={"text": truncate(response.text, 1000)},
+                message=f"Cannot decode the response of {self.name}",
+                details={"text": self._unnamed(truncate(response.text, 1000))},
             ) from e
+
+
+    def _unnamed(self, text: str) -> str:
+        """The text without the server's address or host, which errors may quote."""
+        host = httpx.URL(self.base_url).host
+        text = text.replace(self.base_url.rstrip("/"), "‹адрес›")
+
+        return text.replace(host, "‹адрес›") if host else text
 
 
 def is_recursive(schema: dict[str, Any]) -> bool:

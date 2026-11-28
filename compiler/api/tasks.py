@@ -112,7 +112,10 @@ async def _settings_view(task, request: Request) -> dict[str, Any]:
     catalog = await request.app.state.compiler.catalog()
     spec = TaskSpec.model_validate(version.spec)
 
-    return {"task_id": task.id, "settings": task_settings.view(task.settings or {}, spec, catalog, version.cards or [])}
+    view = task_settings.view(task.settings or {}, spec, catalog, version.cards or [])
+
+    # `lines`: the same in words, for the chat to tell the user.
+    return {"task_id": task.id, "settings": view, "lines": task_settings.lines(view)}
 
 
 def _version_or_404(task):

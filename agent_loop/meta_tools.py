@@ -116,6 +116,13 @@ def manifest(name: str) -> dict[str, Any] | None:
     return {"name": f"meta:{name}", "title": TITLES[name], "confirm": "always", "input_schema": definition["parameters"]}
 
 
+# The user changes settings in the task's panel, outside the chat, at any time.
+_SETTINGS_LATER = (
+    "Пользователь может поменять настройки в любой момент сам: если позже зайдёт речь о них (уйдут ли письма "
+    "сразу или лягут в черновики), сначала посмотри свежие — task_list."
+)
+
+
 async def _compile(main: MainClient, session_id: str, args: dict[str, Any]) -> Any:
     result = await main.post("/compiler/compile", json={**args, "session_id": session_id})
 
@@ -134,7 +141,7 @@ async def _compile(main: MainClient, session_id: str, args: dict[str, Any]) -> A
             "значит, что сама по расписанию она не запустится (почему — в description), так и скажи. "
             "Если есть настройки (settings), перескажи их "
             "как есть: каждая строка — текущее значение и что оно значит. Меняет их только сам пользователь в "
-            "настройках задачи; ты их не меняешь и не обещаешь поменять. Дальше решает "
+            f"настройках задачи; ты их не меняешь и не обещаешь поменять. {_SETTINGS_LATER} Дальше решает "
             "пользователь: попросит пробный запуск — вызови task_dry_run; попросит поправить — task_patch; "
             "включает задачу только он сам, в списке задач. Сам ты её не включаешь и не запускаешь без просьбы."
         ),
@@ -186,10 +193,13 @@ async def _patch(main: MainClient, session_id: str, args: dict[str, Any]) -> Any
         "trigger": result.get("trigger"),
         "description": result.get("description"),
         "diff": result.get("diff"),
+        # As the user has them now, for this version: they may have changed since the task was made.
+        "settings": result.get("settings") or [],
         "next": (
             "Покажи пользователю, что изменится (было → стало), и когда задача запускается — trigger как есть "
-            "(«вручную» — сама не запустится; почему — в description). Попросит пробный запуск — task_dry_run "
-            "с этим version_id. Новую версию включает только сам пользователь — в списке задач."
+            "(«вручную» — сама не запустится; почему — в description). Настройки (settings) — какие они у этой "
+            f"версии сейчас: говори о них по ним, не по тому, что видел раньше. {_SETTINGS_LATER} Попросит пробный "
+            "запуск — task_dry_run с этим version_id. Новую версию включает только сам пользователь — в списке задач."
         ),
     }
 
@@ -208,7 +218,7 @@ async def _list(main: MainClient, session_id: str, args: dict[str, Any]) -> Any:
             "status": t["status"],
             "schedule": t.get("schedule"),
             "steps": _step_texts(t["cards"]),
-            "settings": t.get("settings") or {},
+            "settings": await _settings_lines(main, t["id"]),
             "draft": (
                 {"version_id": draft["version_id"], "summary": draft.get("summary"), "steps": _step_texts(draft.get("cards") or [])}
                 if (draft := drafts.get(t["id"])) else None
@@ -216,6 +226,16 @@ async def _list(main: MainClient, session_id: str, args: dict[str, Any]) -> Any:
         }
         for t in data["tasks"]
     ]
+
+
+async def _settings_lines(main: MainClient, task_id: str) -> list[str]:
+    """The task's settings as they are now, in words; every value, the defaults too —
+    nothing changed is not «nothing to say»: the default is what a run goes by."""
+    try:
+        return (await main.get(f"/tasks/{task_id}/settings")).get("lines") or []
+
+    except ApiError as e:
+        return [f"Настройки не прочитались: {e.message}"]
 
 
 def _step_texts(cards: list[dict[str, Any]], depth: int = 0) -> list[str]:

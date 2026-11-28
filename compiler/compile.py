@@ -22,7 +22,7 @@ from common.storage.models import TaskVersion
 from common.tools.definition import differences, down, snapshot
 from common.utils import strings_in
 from compiler import prompts, store, task_settings
-from compiler.cards import build_cards, describe_trigger, diff_specs, summarize
+from compiler.cards import build_cards, describe_trigger, diff_specs, renames, summarize
 from compiler.validate import SpecError, validate_spec
 
 
@@ -234,7 +234,13 @@ class Compiler:
         # What the user approves is this against what runs now, not against a draft in
         # between: a change built on an earlier one shows both.
         active = store.active_version(task_id) or base
-        diff = diff_specs(TaskSpec.model_validate(active.spec), spec, catalog, differences(active.tools, tools))
+        shown = TaskSpec.model_validate(active.spec)
+        current = store.get_task(task_id).settings or {}
+        lost = task_settings.lost(current, shown, spec, catalog)
+        # What the new version would run on, as the user has the settings now: the chat
+        # says it from this, not from what it was told when the task was made.
+        settings = task_settings.sync(current, spec, catalog, renames(shown, spec))
+        diff = diff_specs(shown, spec, catalog, differences(active.tools, tools), lost)
 
         version = store.add_version(
             task_id,
@@ -258,6 +264,7 @@ class Compiler:
             "diff": diff["lines"],
             "changes": diff["changes"],
             "cards": cards,
+            "settings": task_settings.lines(task_settings.view(settings, spec, catalog, cards)),
         }
 
 
@@ -270,13 +277,12 @@ class Compiler:
         # version it was made from.
         active = store.active_version(task_id) if version.status == "draft" else None
         parent = active if active is not None and active.id != version.id else store.get_version(task_id, version.parent_version_id)
+        old, new, catalog = TaskSpec.model_validate(parent.spec), TaskSpec.model_validate(version.spec), await self.catalog()
 
-        return diff_specs(
-            TaskSpec.model_validate(parent.spec),
-            TaskSpec.model_validate(version.spec),
-            await self.catalog(),
-            differences(parent.tools, version.tools),
-        )
+        # The task's settings are as they are now: what a draft would leave of them.
+        lost = task_settings.lost(store.get_task(task_id).settings or {}, old, new, catalog) if parent is active else []
+
+        return diff_specs(old, new, catalog, differences(parent.tools, version.tools), lost)
 
 
     async def catalog(self, *, fresh: bool = False) -> dict[str, dict[str, Any]]:

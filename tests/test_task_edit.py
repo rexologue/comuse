@@ -197,3 +197,80 @@ async def test_chat_only_tools_are_not_offered_to_tasks(settings):
     catalog = await _compiler(settings).catalog()
 
     assert "tools.draft" not in catalog and "fs.list" in catalog
+
+
+LETTERS = {
+    "title": "Письма",
+    "steps": [
+        {"id": "to_boss", "tool": "mail.send", "args": {"account": "work", "to": ["boss@company.local"], "subject": "Отчёт", "body": "Во вложении"}},
+        {"id": "to_chief", "tool": "mail.send", "args": {"account": "work", "to": ["chief@company.local"], "subject": "Отчёт", "body": "Во вложении"}},
+    ],
+}
+DIRECTLY = {"tool": "mail.send", "field": "send_directly"}
+
+
+def _approved_letters() -> str:
+    from compiler import task_settings
+
+    spec = TaskSpec.model_validate(LETTERS)
+    version = store.create_task(spec, session_id="ses_1", cards=[], summary="", settings={}, tools=snapshot(spec.tools(), CATALOG))
+    store.approve(version.task_id, version.id, CATALOG)
+
+    # Sent straight away, all but the chief's letter, which goes to drafts.
+    settings = task_settings.apply({}, [{**DIRECTLY, "value": True}, {**DIRECTLY, "step": "to_chief", "value": False}], spec, CATALOG)
+    store.set_settings(version.task_id, settings)
+    return version.task_id
+
+
+async def test_a_renamed_step_keeps_its_own_setting(settings):
+    """Renaming to_chief → to_head made its letter go out directly, and the diff said nothing."""
+    from common.tools.settings import resolve
+
+    task_id = _approved_letters()
+
+    result = await _compiler(settings).edit(task_id, spec=None, ops=[{"op": "replace", "path": "/steps/to_chief/id", "value": "to_head"}], summary=None)
+    assert any("переименован: to_chief → to_head (его настройки остаются)" in line for line in result["diff"])
+    assert not any(line.startswith(("+ новый шаг", "− убран шаг")) for line in result["diff"])
+
+    store.approve(task_id, result["version_id"], CATALOG)
+
+    task = store.get_task(task_id)
+    assert resolve(task.settings, "mail.send", "to_head") == {"send_directly": False}
+    assert resolve(task.settings, "mail.send", "to_boss") == {"send_directly": True}
+
+
+async def test_a_step_setting_that_does_not_pass_on_is_in_the_diff(settings):
+    """The chief's letter gone, a new one in its place with other arguments and a new
+    id: not the same step, and the diff says its own «drafts» does not pass on."""
+    task_id = _approved_letters()
+
+    other = {"id": "to_head", "tool": "mail.send", "args": {"account": "work", "to": ["head@company.local"], "subject": "Итоги", "body": "Сводка"}}
+    spec = {**LETTERS, "steps": [LETTERS["steps"][0], other, {**other, "id": "to_all", "args": {**other["args"], "to": ["all@company.local"]}}]}
+
+    result = await _compiler(settings).edit(task_id, spec=spec, ops=None, summary=None)
+
+    [line] = [line for line in result["diff"] if "своя настройка" in line]
+    assert "шага to_chief (выключено)" in line and "значение задачи: включено" in line
+
+    again = await _compiler(settings).diff(task_id, result["version_id"])
+    assert line in again["lines"]
+
+
+async def test_an_edit_tells_the_chat_the_settings_as_they_are_now(settings):
+    """The user turned direct sending on after the task was made; the chat still said
+    the letters would go to drafts, from what compile had told it."""
+    from agent_loop import meta_tools
+
+    task_id = _approved_letters()
+
+    result = await _compiler(settings).edit(task_id, spec=None, ops=[{"op": "replace", "path": "/steps/to_boss/args/subject", "value": "Итоги"}], summary=None)
+
+    assert result["settings"][0].startswith("Отправлять письма сразу: включено.")
+    assert any("(to_chief): выключено, своё значение шага" in line for line in result["settings"])
+
+    class Main:
+        async def post(self, path, json=None):
+            return result
+
+    patched = await meta_tools.call(Main(), "ses_1", "task_patch", {"task_id": task_id, "instruction": "тема «Итоги»"})
+    assert patched["output"]["settings"] == result["settings"] and "task_list" in patched["output"]["next"]

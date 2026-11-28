@@ -111,7 +111,8 @@
 `{task_id, version_id, status}`. Одобрить или отклонить можно только черновик (иначе
 409). `pause`, `resume`, `archive` → `{task_id, status}`; недопустимый переход — 409.
 
-**Настройки.** `GET` → `{task_id, settings}`: по команде с настройками
+**Настройки.** `GET` → `{task_id, settings, lines}` (`lines` — то же словами, для чата):
+по команде с настройками
 `{group, tool, tool_title, fields}`, у поля — `name`, `title`, `description`, схема,
 `default`, `all` (значение для всей задачи, `null` — не меняли) и `steps`: каждый шаг с
 этой командой — `{step, card, value, effective}`, где `effective` — с чем шаг работает.

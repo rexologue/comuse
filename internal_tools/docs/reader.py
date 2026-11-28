@@ -108,7 +108,8 @@ def _blocks(parent, table_title) -> list[str]:
         elif tag == "tbl":
             rows = [
                 [" ".join(t for t in (_paragraph_text(p).strip() for p in cell.iter() if _tag(p) == "p") if t) for cell in row if _tag(cell) == "tc"]
-                for row in block.iter()
+                # Its own rows: a table inside a cell is that cell's text, not rows of this one.
+                for row in block.iterchildren()
                 if _tag(row) == "tr"
             ]
             parts.append(f"{table_title()}:\n{markdown_table(rows)}")

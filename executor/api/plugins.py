@@ -49,6 +49,7 @@ async def get_code(name: str, which: Literal["current", "draft"], request: Reque
 
 @router.put("/plugins/{name}/draft", summary="Write the plugin's draft (new or in place)")
 async def put_draft(name: str, body: Draft, request: Request):
+    before = _own_kinds(name)
     view = await _call(
         store.save_draft,
         request.app.state.settings.storage,
@@ -61,15 +62,20 @@ async def put_draft(name: str, body: Draft, request: Request):
     # A new plugin's own account kind: accounts of it can be made to try the draft.
     request.app.state.plugins.offer_kind(name)
 
-    return view
+    # A kind of an earlier draft this one no longer has (renamed, dropped): its accounts
+    # go, or the next plugin taking the kind would get them, secrets and all.
+    return {**view, "accounts_deleted": _drop_accounts(before - _own_kinds(name), request.app.state.secrets)}
 
 
 @router.delete("/plugins/{name}/draft", summary="Throw the draft away")
 async def delete_draft(name: str, request: Request):
+    before = _own_kinds(name)
     await _call(store.drop_draft, request.app.state.settings.storage, name)
     request.app.state.plugins.offer_kind(name)
 
-    return {"status": "deleted"}
+    # A never-approved plugin's draft gone: nothing of the plugin is left to remove later,
+    # so the accounts of its kind go now.
+    return {"status": "deleted", "accounts_deleted": _drop_accounts(before - _own_kinds(name), request.app.state.secrets)}
 
 
 @router.post("/plugins/{name}/draft/check", summary="Run the draft's server once to see its tools (asked by the person)")

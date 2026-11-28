@@ -41,11 +41,52 @@ def summarize(spec: TaskSpec) -> str:
     return f"{spec.title}: {describe_trigger(spec.trigger)}, шагов: {count}"
 
 
+def renames(old: TaskSpec, new: TaskSpec) -> dict[str, str]:
+    """{new id: old id} of the steps that are the same step under another id: gone from
+    the old version, new in the new one, in the same place (the same loop, or the top)
+    and running the same tool. When several such steps are there, the one with the same
+    arguments, else the one at the same position among them; a step it cannot tell
+    stays new — the diff then shows it removed and added."""
+    old_ids, new_ids = {s.id for s in old.all_steps()}, {s.id for s in new.all_steps()}
+    gone, added = _placed(old.steps, None, skip=new_ids), _placed(new.steps, None, skip=old_ids)
+
+    out: dict[str, str] = {}
+    for key, steps in added.items():
+        candidates = list(gone.get(key) or [])
+
+        for step in list(steps):
+            same = [c for c in candidates if c.args == step.args]
+            if len(same) == 1:
+                out[step.id] = same[0].id
+                candidates.remove(same[0])
+                steps.remove(step)
+
+        if len(steps) == len(candidates):
+            out.update({step.id: candidate.id for step, candidate in zip(steps, candidates)})
+
+    return out
+
+
+def _placed(steps: list[Step], parent: str | None, *, skip: set[str]) -> dict[tuple[str | None, str | None], list[Step]]:
+    """{(loop id, tool): [steps]}, in order, of the steps whose id is not in `skip`."""
+    out: dict[tuple[str | None, str | None], list[Step]] = {}
+
+    for step in steps:
+        if step.id not in skip:
+            out.setdefault((parent, step.tool), []).append(step)
+
+        for key, inner in _placed(step.steps or [], step.id, skip=skip).items():
+            out.setdefault(key, []).extend(inner)
+
+    return out
+
+
 def diff_specs(
     old: TaskSpec,
     new: TaskSpec,
     catalog: dict[str, dict[str, Any]],
     tools: list[dict[str, Any]] = (),
+    lost: list[str] = (),
 ) -> dict[str, Any]:
     """What changes for the user between two versions, as before/after lines; `tools`:
     the tools whose definition changed between them (common/tools/definition.py)."""
@@ -53,16 +94,22 @@ def diff_specs(
     new_cards = {c["id"]: c for c in _flatten(build_cards(new, catalog))}
     old_steps = {step.id: step for step in old.all_steps()}
     new_steps = {step.id: step for step in new.all_steps()}
+    # A renamed step is the same step: its settings go with it (task_settings.sync).
+    renamed = renames(old, new)
+    was = {step_id: renamed.get(step_id, step_id) for step_id in new_steps}
 
     changes: list[dict[str, Any]] = []
 
     for step_id, card in new_cards.items():
-        before = old_cards.get(step_id)
+        before = old_cards.get(was[step_id])
         if before is None:
             changes.append({"kind": "added", "step": step_id, "after": card["text"]})
             continue
 
-        behaviour = _behaviour(old_steps[step_id], new_steps[step_id])
+        if step_id in renamed:
+            changes.append({"kind": "renamed", "step": step_id, "before": renamed[step_id], "after": step_id, "card": card["text"]})
+
+        behaviour = _behaviour(old_steps[was[step_id]], new_steps[step_id])
         if before["text"] != card["text"] or before["args"] != card["args"] or behaviour:
             changes.append({
                 "kind": "changed", "step": step_id, "before": before["text"], "after": card["text"],
@@ -71,11 +118,11 @@ def diff_specs(
             })
 
     for step_id, card in old_cards.items():
-        if step_id not in new_cards:
+        if step_id not in new_cards and step_id not in renamed.values():
             changes.append({"kind": "removed", "step": step_id, "before": card["text"]})
 
-    kept_old = [step_id for step_id in old_steps if step_id in new_steps]
-    kept_new = [step_id for step_id in new_steps if step_id in old_steps]
+    kept_old = [step_id for step_id in old_steps if step_id in was.values()]
+    kept_new = [was[step_id] for step_id in new_steps if was[step_id] in old_steps]
     if kept_old != kept_new:
         changes.append({"kind": "order", "before": ", ".join(kept_old), "after": ", ".join(kept_new)})
 
@@ -93,6 +140,11 @@ def diff_specs(
 
     for item in tools:
         changes.append({"kind": "tool", "tool": item["tool"], "fields": item["fields"]})
+
+    # The user's own step settings the new version leaves behind: a step that sent to
+    # drafts would run on the task's value, maybe sending straight away.
+    for text in lost:
+        changes.append({"kind": "settings", "text": text})
 
     return {"changes": changes, "lines": [_line(c) for c in changes]}
 
@@ -258,6 +310,12 @@ def _line(change: dict[str, Any]) -> str:
 
     if kind == "tool":
         return f"~ изменилась команда `{change['tool']}`: {', '.join(change['fields'])}"
+
+    if kind == "renamed":
+        return f"~ шаг «{change['card']}» переименован: {change['before']} → {change['after']} (его настройки остаются)"
+
+    if kind == "settings":
+        return f"− {change['text']}"
 
     labels = {"trigger": "расписание", "order": "порядок шагов", "variables": "переменные", "description": "описание"}
 

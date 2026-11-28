@@ -145,6 +145,7 @@ class LLM:
                 timeout=timeout,
                 no_proxy=no_proxy,
                 max_retries=retries,
+                name=endpoint.provider,
             )
 
         return self._clients[key]

@@ -11,6 +11,7 @@ from common.storage.models import Task, TaskVersion
 from common.tools.definition import changed
 from common.utils import new_id, utcnow
 from compiler import task_settings
+from compiler.cards import renames
 
 
 def create_task(
@@ -184,17 +185,21 @@ def approve(task_id: str, version_id: str, catalog: dict[str, dict[str, Any]]) -
                 details={"tools_changed": stale},
             )
 
-        if task.current_version_id:
-            previous = db.get(TaskVersion, task.current_version_id)
-            if previous is not None:
-                previous.status = "superseded"
+        # The task's settings are kept against the version its panel shows: the active one,
+        # else this draft (shown_version).
+        previous = db.get(TaskVersion, task.current_version_id) if task.current_version_id else None
+        if previous is not None:
+            previous.status = "superseded"
 
         version.status = "approved"
         version.approved_at = utcnow()
 
         task.current_version_id = version.id
-        # The new version may use other tools: settings follow, the user's values stay.
-        task.settings = task_settings.sync(task.settings or {}, TaskSpec.model_validate(version.spec), catalog)
+        # The new version may use other tools: settings follow, the user's values stay, a
+        # renamed step's with it.
+        spec = TaskSpec.model_validate(version.spec)
+        renamed = renames(TaskSpec.model_validate(previous.spec), spec) if previous is not None else {}
+        task.settings = task_settings.sync(task.settings or {}, spec, catalog, renamed)
         task.title = version.spec.get("title", task.title)
         task.description = version.spec.get("description", task.description)
         if task.status in ("draft", "archived"):

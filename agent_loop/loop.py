@@ -34,8 +34,28 @@ _RESULT_CHARS = 6000
 # turn are chosen by what it answers too.
 _SHORT_REPLY_CHARS = 80
 
-# An answer that starts with a no is not a yes, whatever the model makes of it.
-_REFUSAL = re.compile(r"^\W*(нет|не|отмен\w*|стоп|no|cancel)\b", re.IGNORECASE)
+# An answer that starts with a no is not a yes, whatever the model makes of it. Whether
+# the rest of it takes the no back («не вопрос, давай», «нет, только первое») is not
+# left to the model either: the user is asked again, about this action by name.
+_NO_WORDS = {"нет", "не", "неа", "ни", "отмена", "отменить", "отмени", "отменяй", "стоп", "no", "nope", "cancel", "stop"}
+
+# What a plain no may carry besides the no itself: «Нет, не надо», «да нет, спасибо»,
+# «ни в коем случае».
+_NO_FILLER = _NO_WORDS | {
+    "надо", "нужно", "стоит", "сейчас", "пока", "спасибо", "ну", "да", "же", "уж", "в", "коем", "случае",
+    "никак", "никогда", "пожалуйста", "лучше", "это", "этого", "так", "not", "thanks", "now",
+}
+
+# Yeses that start with a no.
+_YES_SAYINGS = re.compile(
+    r"^\W*(не\s+вопрос|нет\s+проблем|не\s+возражаю|не\s+против|ничего\s+не\s+имею\s+против|нет\s+возражений|не\s+откажусь)\b"
+)
+
+# «не отправляй», «не делайте»: a no to the action itself, whatever follows.
+_NO_IMPERATIVE = re.compile(r"^(не|нет)\s+\w+(й|йте|и|ите|ь|ьте)$")
+
+# …except the ones that urge it on: «не забудь приложить», «не тяни».
+_GO_ON = {"забудь", "забудьте", "тяни", "тяните", "медли", "медлите", "переживай", "волнуйся", "бойся", "стесняйся"}
 
 _CUT = (
     "Результат длиннее, чем помещается, и сокращён: помеченного «обрезано» ты не видел. Длинный текст читай "
@@ -380,12 +400,26 @@ class AgentLoop:
                 "error": "Пользователь ещё не ответил. Опиши ему действие, закончи ответ и дождись его «да».",
             }
 
-        # Whether the answer is a yes is the model's reading; a plain no is not left to it.
-        if _REFUSAL.match(reply):
-            return {
-                "status": "error",
-                "error": "Пользователь отказался: действие не выполнено. Не делай его; если он захочет иначе — спроси заново.",
-            }
+        # Whether the answer is a yes is the model's reading; one that starts with a no is
+        # not left to it.
+        match _no_reading(reply):
+            case "refused":
+                return {
+                    "status": "error",
+                    "error": "Пользователь отказался: действие не выполнено. Не делай его; если он захочет иначе — спроси заново.",
+                }
+
+            case "unclear":
+                return {
+                    "status": "error",
+                    "error": (
+                        f"Действие не выполнено: ответ пользователя «{shrink(reply, 200)}» начинается с «нет»/«не», и по нему "
+                        "нельзя наверняка понять, согласие ли это именно на это действие. Это не отказ и не согласие: не "
+                        "говори пользователю, что он отказался. Спроси его ещё раз прямо про это действие — назови его "
+                        "(кому письмо, какой файл) — и дождись короткого «да» или «нет». Если действий несколько, спроси "
+                        "про каждое отдельно."
+                    ),
+                }
 
         note = None
         if args.get("remember") is True:
@@ -415,6 +449,27 @@ class AgentLoop:
             return {"status": "error", "error": e.message}
 
         return {key: value for key, value in response.items() if value not in (None, [], {}) or key == "output"}
+
+
+def _no_reading(reply: str) -> str | None:
+    """«refused» — a plain no; «unclear» — starts with a no but says more; None — no no
+    at the start, the model's reading of it stands."""
+    text = reply.lower().replace("ё", "е").strip()
+    if _YES_SAYINGS.match(text):
+        return None
+
+    words = re.findall(r"\w+", text)
+    if not words or words[0] not in _NO_WORDS:
+        return None
+
+    if all(word in _NO_FILLER for word in words):
+        return "refused"
+
+    first = re.split(r"[^\w\s]", text.lstrip(" \t\n.,!?-—"), maxsplit=1)[0].split()[:2]
+    if _NO_IMPERATIVE.match(" ".join(first)) and first[-1] not in _GO_ON:
+        return "refused"
+
+    return "unclear"
 
 
 def _shown(output: dict[str, Any]) -> str:

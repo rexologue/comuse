@@ -236,3 +236,22 @@ async def test_each_role_has_its_own_check(model, role, result):
     checked = await REAL_CHECK(FakeClient(), model, role)
 
     assert {key: checked[key] for key in result} == result
+
+
+async def test_an_unreachable_server_is_named_by_its_provider_not_its_address():
+    """«Cannot reach LLM at http://…» went to the chat and the runs' logs."""
+    from common.clients.llm_client import LLMClient
+    from common.errors import ApiError as Error
+
+    client = LLMClient(base_url="http://127.0.0.1:9/v1", api_key="", timeout=2, max_retries=0, name="default")
+
+    with pytest.raises(Error) as e:
+        await client.chat([{"role": "user", "content": "hi"}], model="m")
+
+    text = f"{e.value.message} {e.value.details}"
+    assert e.value.message == "Cannot reach LLM provider `default`" and "127.0.0.1" not in text and ":9" not in text
+
+    # A check of an address just typed in says it.
+    check = LLMClient(base_url="http://127.0.0.1:9/v1", api_key="", timeout=2, max_retries=0)
+    with pytest.raises(Error, match="127.0.0.1:9"):
+        await check.chat([{"role": "user", "content": "hi"}], model="m")
