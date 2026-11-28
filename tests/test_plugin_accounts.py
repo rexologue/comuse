@@ -265,3 +265,55 @@ async def test_changing_one_account_leaves_the_others_servers_running(setup):
     assert (await _whoami(runtime, "alpha")).output["host"] == "a2.test"
     assert (await _whoami(runtime, "beta")).output["pid"] == beta.output["pid"]
 
+
+
+async def test_a_new_account_that_sorts_first_leaves_the_old_catalog_accounts_server(setup):
+    """«st3_6_0», made while «st3_6_a» was in a call, cut that call: the catalog server
+    that served it was stopped. It goes on now, as a server of its account."""
+    runtime, plugins, account = setup
+    account("beta", host="b.test")
+    await plugins.account_changed("demo_kind")           # beta holds the catalog's server
+    beta = await _whoami(runtime, "beta")
+
+    account("alpha", host="a.test")                      # sorts first: the catalog's now
+    await plugins.account_changed("demo_kind", "alpha")
+
+    assert (await _whoami(runtime, "beta")).output["pid"] == beta.output["pid"]
+    assert (await _whoami(runtime, "alpha")).output["host"] == "a.test"
+
+
+async def test_the_catalog_server_dying_leaves_the_other_accounts_servers(setup, monkeypatch):
+    import os
+    import signal
+
+    from executor import upstream as upstream_module
+
+    monkeypatch.setattr(upstream_module, "_PING_AFTER_IDLE_SEC", 3600)   # straight to the dead process
+    runtime, plugins, account = setup
+    account("alpha", host="a.test")
+    account("beta", host="b.test")
+    await plugins.account_changed("demo_kind")
+
+    alpha, beta = await _whoami(runtime, "alpha"), await _whoami(runtime, "beta")
+    os.kill(alpha.output["pid"], signal.SIGKILL)
+
+    import asyncio
+    await asyncio.sleep(0.3)
+    gone = await _whoami(runtime, "alpha")
+
+    assert gone.status == "error" and "закрыл соединение" in gone.error
+    assert (await _whoami(runtime, "beta")).output["pid"] == beta.output["pid"]
+    assert (await _whoami(runtime, "alpha")).status == "ok"              # started anew
+
+
+async def test_a_restart_starts_every_accounts_server_anew(setup):
+    runtime, plugins, account = setup
+    account("alpha", host="a.test")
+    account("beta", host="b.test")
+    await plugins.account_changed("demo_kind")
+    alpha, beta = await _whoami(runtime, "alpha"), await _whoami(runtime, "beta")
+
+    await plugins.start("demo", fresh=True)
+
+    assert (await _whoami(runtime, "alpha")).output["pid"] != alpha.output["pid"]
+    assert (await _whoami(runtime, "beta")).output["pid"] != beta.output["pid"]

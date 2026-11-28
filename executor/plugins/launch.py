@@ -166,8 +166,9 @@ class Plugins:
                 self.offer_kind(row.name)
 
 
-    async def start(self, name: str) -> None:
-        """Start (or restart) the plugin's approved code; a failure is kept, not raised."""
+    async def start(self, name: str, *, fresh: bool = False) -> None:
+        """Start (or restart) the plugin's approved code; a failure is kept, not raised.
+        `fresh`: every process of it anew, its accounts' too."""
         row = store.row(name, "current")
         if row is None:
             await self.stop(name)
@@ -178,7 +179,7 @@ class Plugins:
 
         try:
             upstream = await asyncio.to_thread(upstream_of, self.storage, row, self.first_account)
-            await self.registry.connect(upstream)
+            await self.registry.connect(upstream, fresh=fresh)
             self.errors.pop(name, None)
 
         except ToolError as e:

@@ -528,3 +528,27 @@ def test_a_date_as_people_write_it_is_a_date():
 
     assert templating.render_str("{{ d | format_date('%Y-%m-%d') }}", {"d": "25.10.2026"}) == "2026-10-25"
     assert templating.render_str("{{ d | add_days(1) }}", {"d": "2026-10-25"}).isoformat() == "2026-10-26"
+
+
+async def test_an_item_whose_step_skipped_its_own_error_has_the_error(settings):
+    """on_error: skip on the inner step as well: the item came out {"sum": null,
+    "error": null}, and the summary after it broke on the null."""
+    spec = {
+        "title": "Каждый файл",
+        "steps": [
+            {"id": "files", "tool": "fs.list", "args": {}},
+            {"id": "each", "foreach": "{{ files.output.files }}", "as": "file", "on_error": "skip",
+             "steps": [{"id": "move", "tool": "fs.move", "args": {"src": "{{ file.path }}", "dst": "Архив/"}, "on_error": "skip"}]},
+            {"id": "good", "tool": "fs.list", "args": {"folder": "{{ each.output | selectattr('error', 'none') | map(attribute='move.path') | join(',') }}"}},
+        ],
+    }
+
+    def move(args, ctx):
+        return {"status": "error", "error": "занят"} if args["src"].endswith("a.txt") else {"output": {"path": "Архив/b.txt"}}
+
+    main = FakeMain({**_tools(), "fs.move": move})
+    run = await RunEngine(main).execute(_make_run(spec))
+
+    each = next(e for e in run_log("run_1") if e["kind"] == "step" and e["step_key"] == "each")
+    assert [item["error"] for item in each["output"]] == ["Шаг `each[0].move`: занят", None]
+    assert run["status"] == "succeeded" and main.calls[-1]["args"]["folder"] == "Архив/b.txt"

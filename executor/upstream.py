@@ -105,6 +105,8 @@ class Upstream:
         self._starting = asyncio.Lock()
         # Why it was stopped: what a call cut off by it is told.
         self._why = _RESTARTED
+        # Its own account changed or went (drop_account): not one to keep serving it.
+        self._account_gone = False
 
 
     async def start(self) -> None:
@@ -141,15 +143,26 @@ class Upstream:
         self._accounts = {}
 
 
-    def adopt(self, old: Upstream) -> None:
+    def adopt(self, old: Upstream) -> list[Upstream]:
         """The same code started again (its catalog account changed): the other accounts'
-        servers go on under it, their calls not cut; the one this server now has is not
-        needed."""
+        servers go on under it, their calls not cut — the old catalog server too, for
+        the account it had, if that account is as it was (another one, made, sorts
+        first now). What is left to stop: the one this server now has, or the whole old
+        server when the code is another."""
         if old.code_hash != self.code_hash:
-            return
+            return [old]
 
-        self._accounts = {name: child for name, child in old._accounts.items() if child.account_key != self.account_key}
-        old._accounts = {name: child for name, child in old._accounts.items() if name not in self._accounts}
+        kept = {name: child for name, child in old._accounts.items() if child.account_key != self.account_key}
+        leftovers = [child for name, child in old._accounts.items() if name not in kept]
+        old._accounts = {}
+
+        if old.account_key and old.account_key != self.account_key and not old._account_gone:
+            kept.setdefault(old.account_key.rsplit(":", 1)[0], old)
+        else:
+            leftovers.append(old)
+
+        self._accounts = kept
+        return leftovers
 
 
     async def drop_account(self, name: str, why: str) -> None:
@@ -158,6 +171,10 @@ class Upstream:
         child = self._accounts.pop(name, None)
         if child is not None:
             await child.stop(why)
+
+        # This server's own: it is started anew under another (Plugins.account_changed).
+        if self.account_key and self.account_key.rsplit(":", 1)[0] == name:
+            self._account_gone = True
 
 
     def for_account(self, credential: Credential) -> Upstream:
@@ -259,12 +276,12 @@ class Upstream:
             raise
 
         except (anyio.ClosedResourceError, anyio.BrokenResourceError, anyio.EndOfStream) as e:
-            await self.stop()
+            await self._gone(task)
             raise ToolError(f"Сервер «{self.group}» закрыл соединение") from e
 
         except McpError as e:
             if e.error.code == types.CONNECTION_CLOSED:
-                await self.stop()
+                await self._gone(task)
                 raise ToolError(f"Сервер «{self.group}» закрыл соединение") from e
 
             raise ToolError(f"Сервер «{self.group}»: {e.error.message}") from e
@@ -272,6 +289,14 @@ class Upstream:
         except RuntimeError as e:
             # The SDK checks a result against the tool's output schema.
             raise ToolError(f"Ответ сервера «{self.group}» не по схеме инструмента: {e}") from e
+
+
+    async def _gone(self, task: asyncio.Task | None) -> None:
+        """Its process went away: this one only, started anew at the next call. The account
+        servers are processes of their own, and their calls go on."""
+        async with self._starting:
+            if self._task is task:
+                await self._end()
 
 
     async def _unless_stopped(self, call: Any, stop: asyncio.Event) -> types.CallToolResult:

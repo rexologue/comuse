@@ -14,9 +14,13 @@ from common.utils import parse_number
 from internal_tools.xlsx.sheets import read_sheet
 
 # A row of totals the table already has («Итого», «Всего»): summed again it would count
-# everything twice.
-# «Итого», «Итого:», «Итого по месяцу», «Total for Q3» — not «Total Logistics LLC», a client.
-_TOTAL_ROW = re.compile(r"^\s*(итого|всего|итог|total|grand total)\s*(?:[:.\-–—]|\s(?:по|за|for|of)\b|$)", re.IGNORECASE)
+# everything twice. The word alone («Итого», «ИТОГО:») is one for sure; with more after it
+# («Итого по месяцу», «Всего: 3 позиции», «Total for Q3») it may be a client too («Всего
+# за 99») — such a row is a total if its numbers are the sum of the rows above it. Not
+# «Total Logistics LLC», «Итого-Сервис», «Итог.Ру»: names.
+_WORD = r"^\s*(?:итого|всего|итог|total|grand total)"
+_TOTAL_SURE = re.compile(_WORD + r"\s*[:.]?\s*$", re.IGNORECASE)
+_TOTAL_MAYBE = re.compile(_WORD + r"(?:\s*:\s*\S|\s+(?:по|за|for|of)\b)", re.IGNORECASE)
 
 
 class Input(ToolInput):
@@ -61,6 +65,7 @@ async def aggregate(inp: Input, ctx: ToolContext) -> Output:
 
     wanted = [*inp.sum_columns, *([inp.group_by] if inp.group_by else [])]
     rows: list[dict[str, Any]] = []
+    skipped = 0
 
     for path in paths:
         if not path.is_file():
@@ -73,10 +78,10 @@ async def aggregate(inp: Input, ctx: ToolContext) -> Output:
         if file_rows and missing:
             raise ToolError(f"В `{ctx.to_ref(path)}` нет колонок {missing}; есть: {header}")
 
-        rows += file_rows
-
-    kept = [row for row in rows if not _is_total(row, inp.group_by)]
-    skipped, rows = len(rows) - len(kept), kept
+        # A file's totals add up its own rows.
+        kept = _without_totals(file_rows, inp.group_by, inp.sum_columns)
+        skipped += len(file_rows) - len(kept)
+        rows += kept
 
     # The first row all text where numbers are summed: the header is likely lower down.
     if rows and inp.sum_columns and all(_is_text(rows[0].get(c)) for c in inp.sum_columns):
@@ -116,12 +121,63 @@ def _read_rows(path, sheet: str | None, header_row: int) -> tuple[list[str], lis
     return header, [dict(zip(header, row)) for row in values]
 
 
-def _is_total(row: dict[str, Any], group_by: str | None) -> bool:
-    """A row whose group, or one of its first text cells, says it is a total."""
-    cells = [row.get(group_by)] if group_by else []
-    cells += [value for value in list(row.values())[:3] if isinstance(value, str)]
+def _without_totals(rows: list[dict[str, Any]], group_by: str | None, columns: list[str]) -> list[dict[str, Any]]:
+    """The rows but the table's own totals: a sure one by its word, a maybe one when its
+    numbers are the sum of the rows since the last total, or of all the rows above."""
+    kept: list[dict[str, Any]] = []
+    since: list[dict[str, Any]] = []
 
-    return any(isinstance(cell, str) and _TOTAL_ROW.match(cell) for cell in cells)
+    for row in rows:
+        kind = _total_kind(row, group_by)
+        if kind == "sure" or (kind == "maybe" and (_adds_up(row, since, columns) or _adds_up(row, kept, columns))):
+            since = []
+            continue
+
+        kept.append(row)
+        since.append(row)
+
+    return kept
+
+
+def _total_kind(row: dict[str, Any], group_by: str | None) -> str | None:
+    """By the row's label — its group, else its first text cell; a comment further on
+    («Всего: 2 поставки» beside the client) says nothing about the row."""
+    label = row.get(group_by) if group_by else next((v for v in list(row.values())[:3] if isinstance(v, str) and v.strip()), None)
+    if not isinstance(label, str):
+        return None
+
+    if _TOTAL_SURE.match(label):
+        return "sure"
+
+    return "maybe" if _TOTAL_MAYBE.match(label) else None
+
+
+def _is_total(row: dict[str, Any], group_by: str | None) -> bool:
+    """A row whose label reads as a total (whether its numbers agree aside)."""
+    return _total_kind(row, group_by) is not None
+
+
+def _adds_up(row: dict[str, Any], above: list[dict[str, Any]], columns: list[str]) -> bool:
+    """Its numbers are the sums of `above` in every summed column it has a number in; with
+    none to compare (no summed columns, all empty) the word decides."""
+    compared = False
+
+    for column in columns:
+        value = row.get(column)
+        if value is None or (isinstance(value, str) and not value.strip()):
+            continue
+
+        try:
+            mine, theirs = _number(value, column), sum(_number(r.get(column), column) for r in above)
+
+        except ToolError:
+            return False
+
+        if abs(mine - theirs) > 0.005 * max(1.0, abs(theirs)):
+            return False
+        compared = True
+
+    return compared or not columns
 
 
 def _key(value: Any) -> str:

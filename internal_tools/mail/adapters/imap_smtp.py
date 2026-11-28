@@ -323,7 +323,9 @@ def forward_message(
     )
 
     for n, file in enumerate(files if attachments else [], start=1):
-        name = _attachment_name(file.filename or _unnamed(file, n), n)
+        # As the sender named it: the name made safe for our disk (_attachment_name) is
+        # ours, not the recipient's.
+        name = file.filename or _unnamed(file, n)
         if file.content_type == "message/rfc822":
             message.add_attachment(message_from_bytes(file.content, policy=policy.default), filename=name)
         else:

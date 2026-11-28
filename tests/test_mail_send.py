@@ -309,3 +309,16 @@ def test_the_allowlist_is_checked_when_the_account_is_saved(value, ok):
     else:
         with pytest.raises(ValueError):
             prepare(config)
+
+
+def test_a_forward_keeps_the_senders_names_for_its_files(monkeypatch):
+    """The recipient got `_COM1.txt`: the name made safe for our disk, not the sender's."""
+    raw = ("Subject: Файлы\r\n" + _mime(
+        "Content-Type: text/plain\r\n\r\nсм.",
+        'Content-Type: text/plain\r\nContent-Disposition: attachment; filename="COM1.txt"\r\n\r\nraz',
+    )).encode()
+    box = Mailbox(raw)
+    monkeypatch.setattr(imap_smtp._imap, "__enter__", lambda self: box)
+    monkeypatch.setattr(imap_smtp._imap, "__exit__", lambda self, *exc: None)
+
+    assert [part.get_filename() for part in _forward().iter_attachments()] == ["COM1.txt"]

@@ -52,3 +52,52 @@ def test_a_table_inside_a_cell_is_not_read_as_rows_of_the_outer_one(tmp_path):
     # The header and two sections; the inner table is the text of its cell.
     assert len(rows) == 3, table
     assert "вн_А" in rows[1] and not any(row.startswith("| вн_") for row in rows)
+
+
+def _everywhere(path):
+    """A date in the header, a form's fields inline and as a block, words split by a tab."""
+    from docx import Document
+    from docx.oxml import parse_xml
+
+    w = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+    document = Document()
+    document.sections[0].header.paragraphs[0].text = "ООО Ромашка, 05.11.2026"
+
+    line = document.add_paragraph("Заказчик: ")
+    line._p.append(parse_xml(f'<w:sdt {w}><w:sdtContent><w:r><w:t>ПОЛЕ_ФОРМЫ_ИНЛАЙН</w:t></w:r></w:sdtContent></w:sdt>'))
+    document.element.body.insert(
+        len(document.element.body) - 1,
+        parse_xml(f'<w:sdt {w}><w:sdtContent><w:p><w:r><w:t>ПОЛЕ_ФОРМЫ_БЛОК</w:t></w:r></w:p></w:sdtContent></w:sdt>'),
+    )
+    tabbed = document.add_paragraph("Слово1")
+    tabbed.add_run().add_tab()
+    tabbed.add_run("Слово2")
+    document.save(str(path))
+
+    return path
+
+
+def test_what_docs_read_shows_can_be_made_a_field(tmp_path):
+    """The header's date, a form's fields and «Слово1 Слово2» across a tab: docs.read
+    showed them, make_template said they were not in the text."""
+    from docx import Document
+
+    from internal_tools.docs.fill_template import _render
+    from internal_tools.docs.make_template import TemplateField, _make
+    from internal_tools.docs.reader import read_document
+
+    example = _everywhere(tmp_path / "example.docx")
+    shown = read_document(example)
+    fields = {"day": "05.11.2026", "client": "ПОЛЕ_ФОРМЫ_ИНЛАЙН", "block": "ПОЛЕ_ФОРМЫ_БЛОК", "words": "Слово1 Слово2"}
+    assert all(text in shown for text in fields.values())
+
+    template = tmp_path / "t.docx"
+    _make(example, template, [TemplateField(name=name, description=name, example=text) for name, text in fields.items()], [])
+
+    out = tmp_path / "out.docx"
+    _render(template, {"day": "06.11.2026", "client": "Вектор", "block": "Блок", "words": "Одно"}, {}, out)
+
+    filled = read_document(out)
+    assert "ООО Ромашка, 06.11.2026" in filled and "Заказчик: Вектор" in filled and "Блок" in filled and "Одно" in filled
+    assert not any(text in filled for text in fields.values())
+    assert Document(str(out)).sections[0].header.paragraphs[0].text == "ООО Ромашка, 06.11.2026"

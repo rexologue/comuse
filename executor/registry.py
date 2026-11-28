@@ -66,16 +66,17 @@ class ToolRegistry:
         return {tool_group(name) for name, spec in self._specs.items() if isinstance(spec, ToolSpec)}
 
 
-    async def connect(self, upstream: Upstream) -> None:
+    async def connect(self, upstream: Upstream, *, fresh: bool = False) -> None:
         """Start a server and offer its tools (in place of the group's server there was);
-        the catalog follows when it changes them."""
+        the catalog follows when it changes them. `fresh`: the old one's account servers
+        stop too (a restart the person asked for), else they go on under the new one."""
         upstream.on_change = self.load
         await upstream.start()
 
         if upstream.group in self.upstreams:
             old = self.upstreams.pop(upstream.group)
-            upstream.adopt(old)
-            await old.stop()
+            for leftover in [old] if fresh else upstream.adopt(old):
+                await leftover.stop()
 
         self.upstreams[upstream.group] = upstream
         self.load()

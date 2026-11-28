@@ -5,6 +5,7 @@ receives the file under its own name."""
 from __future__ import annotations
 
 import asyncio
+import re
 import shutil
 from pathlib import Path
 
@@ -73,8 +74,9 @@ def _endpoints(inp: Input, ctx: ToolContext) -> tuple[Path, Path]:
         raise ToolError(f"Файл `{inp.src}` не найден")
 
     dst = ctx.write_path(inp.dst)
-    # «Архив» for «a.pdf» is a folder to put it in, not the file's new name.
-    folder = not dst.exists() and not dst.suffix and src.suffix
+    # «Архив» for «a.pdf» is a folder to put it in, not the file's new name; so is
+    # «Сверка 29.10»: «.10» is a date's, not a file type's.
+    folder = not dst.exists() and not _file_type(dst.suffix) and src.suffix
     if inp.dst.endswith(("/", "\\")) or dst.is_dir() or folder:
         dst = ctx.write_path(f"{inp.dst.rstrip('/').rstrip(chr(92))}/{src.name}")
 
@@ -82,3 +84,8 @@ def _endpoints(inp: Input, ctx: ToolContext) -> tuple[Path, Path]:
         raise ToolError(f"Файл `{ctx.to_ref(dst)}` уже существует")
 
     return src, dst
+
+
+def _file_type(suffix: str) -> bool:
+    """«.pdf», «.xlsx», «.mp3» — not «.10», «.2026», «.Ру»."""
+    return bool(re.fullmatch(r"\.[A-Za-z0-9]{1,6}", suffix)) and not suffix[1:].isdigit()

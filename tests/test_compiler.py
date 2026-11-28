@@ -276,3 +276,18 @@ def test_a_template_reads_as_words_on_a_card():
     )
     # A filter that changes the meaning stays.
     assert _readable("{{ today | start_of_prev_week }}") == "‹today | start_of_prev_week›"
+
+
+def test_a_new_schedule_needs_a_new_description():
+    """«Каждый год 30 апреля в 9:00…» stayed under a first-Monday trigger."""
+    from compiler.compile import check_description_follows
+
+    old = TaskSpec.model_validate({"title": "t", "description": "Каждый год 30 апреля в 9:00", "trigger": {"type": "cron", "expr": "0 9 30 4 *"},
+                                   "steps": [{"id": "a", "tool": "fs.list", "args": {}}]})
+    moved = old.model_copy(update={"trigger": old.trigger.model_copy(update={"expr": "0 9 1-7 * MON"})})
+
+    with pytest.raises(ValueError, match="replace /description"):
+        check_description_follows(old, moved)
+
+    check_description_follows(old, moved.model_copy(update={"description": "В первый понедельник месяца в 9:00"}))
+    check_description_follows(old, old.model_copy(update={"title": "другое"}))

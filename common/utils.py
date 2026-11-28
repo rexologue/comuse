@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import unicodedata
@@ -157,7 +158,8 @@ def strings_in(value: Any) -> list[str]:
 
 
 # What a table writes for «nothing here»: a dash for zero, «нет данных».
-_NO_DATA = {"-", "—", "–", "н/д", "нд", "n/a", "na"}
+# «nan»: what pandas writes for an empty cell.
+_NO_DATA = {"-", "—", "–", "н/д", "нд", "n/a", "na", "nan"}
 # A currency or a percent written beside the number: «1 234 ₽», «500 руб.», «12,5%».
 _UNIT = re.compile(r"(?i)^(?:rub|usd|eur)|(?:руб\.?|р\.|rub|usd|eur|%)$")
 
@@ -193,6 +195,10 @@ def parse_number(value: Any) -> float | None:
         raise ValueError(f"{value!r} не число")
 
     if isinstance(value, (int, float)):
+        if math.isnan(value):
+            return None
+        if math.isinf(value):
+            raise ValueError(f"{value!r} не число")
         return float(value)
 
     # Any space inside (thin, narrow no-break: what Excel and Word put in «1 000»), an
@@ -211,5 +217,9 @@ def parse_number(value: Any) -> float | None:
         text = text.replace("." if decimal == "," else ",", "")
 
     number = float(text.replace(",", "."))
+    # float() takes «inf» and «1e999» too: no sum is made of those.
+    if not math.isfinite(number):
+        raise ValueError(f"{value!r} не число")
 
-    return -number if negative else number
+    # «(−50)» is −50 written twice over, not +50.
+    return -abs(number) if negative else number

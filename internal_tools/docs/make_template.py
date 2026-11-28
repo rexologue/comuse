@@ -161,7 +161,7 @@ def _check(document, fields: list[TemplateField], tables: list[TemplateTable]) -
             if not _NAME_RE.match(column):
                 problems.append(f"T{spec.table}: ключ колонки «{column}» — латиницей snake_case")
 
-    texts = [p.text for p in _text_paragraphs(document, tables)]
+    texts = [_as_read(p.text) for p in _text_paragraphs(document, tables)]
     for field in fields:
         name_ok(field.name, "Поле")
         example = field.example.strip()
@@ -177,10 +177,18 @@ def _check(document, fields: list[TemplateField], tables: list[TemplateTable]) -
 
 
 def _text_paragraphs(document, tables: list[TemplateTable]) -> list:
-    """Body paragraphs and those in table rows that stay as they are: all of a table
-    left alone, the header and the totals of one whose rows become a loop."""
+    """Every text docs.read shows that stays as it is: body paragraphs, a form's fields
+    (w:sdt), headers and footers, and table rows — all of a table left alone, the header
+    and the totals of one whose rows become a loop."""
+    from docx.text.paragraph import Paragraph
+
     loops = {spec.table - 1: spec for spec in tables}
     paragraphs = list(document.paragraphs)
+
+    # A form's field the size of a paragraph or more: its paragraphs are not the body's.
+    for content in document.element.body.iterchildren("{*}sdt"):
+        for p in content.iter("{*}p"):
+            paragraphs.append(Paragraph(p, document._body))
 
     for index, table in enumerate(document.tables):
         rows = list(table.rows)
@@ -192,7 +200,43 @@ def _text_paragraphs(document, tables: list[TemplateTable]) -> list:
             for cell in row.cells:
                 paragraphs.extend(cell.paragraphs)
 
-    return paragraphs
+    # Not a linked one: reading that would give the section a header of its own.
+    for section in document.sections:
+        for part in (section.first_page_header, section.header, section.even_page_header,
+                     section.first_page_footer, section.footer, section.even_page_footer):
+            if not part.is_linked_to_previous:
+                paragraphs += [Paragraph(p, part) for p in part._element.iter("{*}p")]
+
+    # A form's field inside a line of text: its runs are not the paragraph's.
+    inline = [
+        _Field(content, paragraph._parent)
+        for paragraph in paragraphs
+        for sdt in paragraph._p.iterchildren("{*}sdt")
+        if (content := sdt.find("{*}sdtContent")) is not None
+    ]
+
+    return paragraphs + inline
+
+
+class _Field:
+    """A form's field inside a paragraph, read and changed like a paragraph of its runs."""
+
+    def __init__(self, element, parent):
+        self.element, self.parent = element, parent
+
+    @property
+    def runs(self) -> list:
+        from docx.text.run import Run
+
+        return [Run(r, self.parent) for r in self.element.iterchildren("{*}r")]
+
+    @property
+    def text(self) -> str:
+        return "".join(run.text for run in self.runs)
+
+
+def _as_read(text: str) -> str:
+    return text.replace("\t", " ").replace("\n", " ")
 
 
 def _occurrences(example: str, text: str) -> list[int]:
@@ -294,7 +338,9 @@ def _replace_in_runs(paragraph, example: str, placeholder: str) -> bool:
     the first of them, the rest of the paragraph keeps its runs and their formatting.
     Text of links and fields (not runs of the paragraph) is left alone."""
     runs = paragraph.runs
-    joined = "".join(run.text for run in runs)
+    # A tab or a line break reads as a space, as docs.read shows it: «Слово1 Слово2» is
+    # found across a tab. One character each way, so the places stay the same.
+    joined = _as_read("".join(run.text for run in runs))
     # Inside a placeholder made a moment ago («1» in «{{ day_1 }}») is not the document's text.
     taken = [match.span() for match in _PLACEHOLDER.finditer(joined)]
     starts = [

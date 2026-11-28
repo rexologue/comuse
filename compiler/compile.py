@@ -122,7 +122,9 @@ class Compiler:
             except (jsonpatch.JsonPatchException, jsonpointer.JsonPointerException) as e:
                 raise ValueError(f"JSON Patch не применяется: {e}; шаги задачи: {step_paths(base.spec)}") from e
 
-            return data, validate_spec(patched, catalog)
+            spec = validate_spec(patched, catalog)
+            check_description_follows(TaskSpec.model_validate(base.spec), spec)
+            return data, spec
 
         result, spec = await self.llm.chat.structured(
             messages,
@@ -287,6 +289,17 @@ class Compiler:
 
     async def catalog(self, *, fresh: bool = False) -> dict[str, dict[str, Any]]:
         return await self._catalog.get(fresh=fresh)
+
+
+def check_description_follows(old: TaskSpec, new: TaskSpec) -> None:
+    """A new schedule under the old description: the chat explains a task by its
+    description («вручную» — почему), and «каждый год 30 апреля» under a first-Monday
+    trigger tells the user something untrue."""
+    if new.trigger != old.trigger and old.description and new.description == old.description:
+        raise ValueError(
+            f"Расписание изменилось ({describe_trigger(old.trigger)} → {describe_trigger(new.trigger)}), а description осталось "
+            "прежним. Добавь в ops replace /description: что задача делает и когда запускается теперь."
+        )
 
 
 def apply_ops(spec: dict[str, Any], ops: list[dict[str, Any]]) -> dict[str, Any]:

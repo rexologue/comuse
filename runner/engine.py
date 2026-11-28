@@ -394,7 +394,12 @@ class _Walk:
 
             try:
                 await self._steps(step.steps or [], inner, prefix=f"{key}[{i}].")
-                failed = None
+                # A step of the item that failed and was skipped by its own on_error: the
+                # item did not go well either, whatever its later steps did.
+                failed = next(
+                    (done["error"] for done_key, done in self.state.done.items() if done_key.startswith(f"{key}[{i}].") and done.get("error")),
+                    None,
+                )
 
             except _Fail as e:
                 if step.on_error != "skip":
@@ -472,7 +477,9 @@ class _Walk:
 
         if step.on_error == "skip":
             self.state.skipped.append(f"`{key}` пропущен: {error}")
-            return self._finish(key, step, None, status="skipped", inputs=args, record=False)
+            output = self._finish(key, step, None, status="skipped", inputs=args, record=False)
+            self.state.done[key]["error"] = f"Шаг `{key}`: {error}"
+            return output
 
         raise _Fail(f"Шаг `{key}`: {error}")
 

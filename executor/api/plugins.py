@@ -101,7 +101,11 @@ async def approve(name: str, body: Approval, request: Request):
 
 @router.post("/plugins/{name}/restart", summary="Start the plugin's server again")
 async def restart(name: str, request: Request):
-    await request.app.state.plugins.start(name)
+    if store.row(name, "current") is None:
+        raise ApiError(status_code=404, message=f"У плагина «{name}» нет одобренного кода: запускать нечего")
+
+    # What the person asked for: every process of it anew, a stuck account's too.
+    await request.app.state.plugins.start(name, fresh=True)
 
     return request.app.state.plugins.state(name)
 

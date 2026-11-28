@@ -250,6 +250,10 @@ async def test_a_name_with_no_extension_is_a_folder_to_move_into(settings):
     assert (await move_file(Input(src="Входящие/b.pdf", dst="Архив/счёт.pdf"), ctx)).path == "Архив/счёт.pdf"
     assert sorted(p.name for p in (workspace / "Архив").iterdir()) == ["a.pdf", "счёт.pdf"]
 
+    # A date in a folder's name is not a file type: «Сверка 29.10» is a folder too.
+    (workspace / "Входящие" / "c.pdf").write_bytes(b"%PDF")
+    assert (await move_file(Input(src="Входящие/c.pdf", dst="Сверка 29.10"), ctx)).path == "Сверка 29.10/c.pdf"
+
 
 async def test_fs_list_stays_in_its_folder(settings, tmp_path):
     from common import tunables

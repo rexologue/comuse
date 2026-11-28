@@ -6,6 +6,7 @@ from typing import Any
 
 from pydantic import Field
 
+from common import templating
 from common.tools import ToolContext, ToolError, ToolInput, ToolOutput, tool
 from common.tools.fields import WorkspacePath
 
@@ -61,19 +62,23 @@ def _render(template, context, images, output) -> None:
 
     # A missing field renders empty without any error; fail loudly instead so a dry
     # run shows it to the user.
-    expected = document.get_undeclared_template_variables()
+    env = templating.make_env()
+    expected = document.get_undeclared_template_variables(jinja_env=env)
     missing = sorted(expected - set(values) - set(images))
     if missing:
         raise ToolError(f"В context не хватает полей шаблона: {missing}; шаблон ждёт: {sorted(expected)}")
 
     _check_table_rows(document, values)
-    _check_fields(expected - set(images), values, {list_name for _, list_name, _ in _loops(document.patch_xml(document.get_xml()))})
+    xml = document.patch_xml(document.get_xml())
+    _check_fields(expected - set(images), values, {list_name for _, list_name, _ in _loops(xml)}, xml)
 
     for name, path in images.items():
         values[name] = InlineImage(document, str(path), width=Mm(160))
 
     try:
-        document.render(values, autoescape=True)
+        # The tasks' own template language: `order.items` is the field named so, not the
+        # dict's method, and the filters are the ones a task's arguments have.
+        document.render(values, jinja_env=env, autoescape=True)
 
     except Exception as e:
         raise ToolError(f"Не удалось заполнить шаблон: {e}") from e
@@ -81,15 +86,21 @@ def _render(template, context, images, output) -> None:
     document.save(str(output))
 
 
-def _check_fields(expected: set[str], values: dict[str, Any], lists: set[str]) -> None:
+def _check_fields(expected: set[str], values: dict[str, Any], lists: set[str], xml: str) -> None:
     """A field the document prints as it is: an empty one (null) would print «None», a
-    list «['a', 'b']» — a failed step, not a document with that in it."""
+    list «['a', 'b']», a set of fields «{'d': 1}» — a failed step, not a document with
+    that in it. One the template reads fields of (`{{ order.total }}`) is a set of them."""
     for name in sorted(expected - lists):
         value = values.get(name)
         if value is None:
             raise ToolError(f"Поле `{name}` пустое (null): шаблон напечатал бы «None». Дай значение или пустую строку")
         if isinstance(value, list):
             raise ToolError(f"Поле `{name}` — список, а шаблон печатает его одним значением: дай строку или число")
+        if isinstance(value, dict) and re.search(r"\{\{-?\s*" + re.escape(name) + r"\s*-?\}\}", xml):
+            raise ToolError(
+                f"Поле `{name}` — набор полей ({', '.join(sorted(map(str, value))[:5])}), а шаблон печатает его одним "
+                "значением: дай строку или число"
+            )
 
 
 def _check_table_rows(document, values: dict[str, Any]) -> None:

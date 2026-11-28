@@ -252,3 +252,31 @@ def test_numbers_as_russian_tables_write_them(value, number):
 def test_text_is_still_not_a_number(value):
     with pytest.raises(ValueError):
         parse_number(value)
+
+
+async def test_a_client_that_reads_like_a_total_and_a_comment_stay_rows(settings, env):
+    """«Итого-Сервис», «Всего за 99», «Итог.Ру» and a comment «Всего: 2 поставки» beside
+    Ромашка came out as 1 row of 50; a «Всего за …» that is the sum above is a total."""
+    from internal_tools.xlsx.aggregate import Input, aggregate
+
+    _workbook(env / "workspace" / "edge.xlsx", [
+        ["Клиент", "Комментарий", "Сумма"],
+        ["Итого-Сервис", "", 100], ["Всего за 99", "", 200], ["Итог.Ру", "", 300], ["Ромашка", "Всего: 2 поставки", 400], ["Вектор", "", 50],
+        ["Итого за октябрь", "", 1050], ["Всего:", "", 1050],
+    ])
+    ctx = ToolContext(mode="chat", settings=settings, paths=WorkspacePaths(env / "workspace", settings.storage.data_dir))
+
+    out = await aggregate(Input(inputs="edge.xlsx", sum_columns=["Сумма"]), ctx)
+
+    assert (out.rows, out.totals, out.total_rows_skipped) == (5, {"Сумма": 1050}, 2)
+
+
+@pytest.mark.parametrize(("value", "number"), [("NaN", None), (float("nan"), None), ("(−50)", -50), ("(50)", -50)])
+def test_nan_is_an_empty_cell_and_a_negative_twice_is_negative(value, number):
+    assert parse_number(value) == number
+
+
+@pytest.mark.parametrize("value", ["inf", "-Infinity", "1e999", float("inf")])
+def test_infinity_is_not_a_number_to_sum(value):
+    with pytest.raises(ValueError):
+        parse_number(value)

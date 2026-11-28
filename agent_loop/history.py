@@ -24,6 +24,13 @@ _NO_RESULT = '{"status": "error", "error": "Вызов прерван: резу�
 _LOOK_BACK = 200
 _CUT_RESULT = 500
 
+# What stands where a result was cut: the model read it in full when it came, and must
+# know it does not see it now — not answer «прочитал целиком» from its first lines.
+_CUT_EARLIER = (
+    "[Этот результат ты уже видел целиком, но здесь он сокращён — ход длинный и не помещается. Нужное из него "
+    "должно быть в твоих сообщениях выше; если его там нет — прочитай эту часть снова, а не отвечай по началу.] "
+)
+
 
 def ensure_session(session_id: str | None, first_text: str) -> str:
     with session() as db:
@@ -154,6 +161,8 @@ def llm_history(session_id: str, chars: int) -> list[dict[str, Any]]:
     while rows and rows[0].role != "user":
         rows.pop(0)
 
+    left_out = _left_out(session_id, rows[0].id) if rows else 0
+
     messages: list[dict[str, Any]] = []
     # Tool calls still waiting for their results, and task notices that arrived meanwhile:
     # an API rejects anything between a call and its results.
@@ -202,11 +211,48 @@ def llm_history(session_id: str, chars: int) -> list[dict[str, Any]]:
     for message in messages:
         if excess <= 0:
             break
-        if message["role"] == "tool" and len(message["content"]) > _CUT_RESULT:
-            excess -= len(message["content"]) - _CUT_RESULT
-            message["content"] = truncate(message["content"], _CUT_RESULT)
+        if message["role"] == "tool" and len(message["content"]) > _CUT_RESULT + len(_CUT_EARLIER):
+            excess -= len(message["content"]) - _CUT_RESULT - len(_CUT_EARLIER)
+            message["content"] = _CUT_EARLIER + truncate(message["content"], _CUT_RESULT)
+
+    # The start of the chat did not fit: the model is told, or it denies what it does
+    # not see («вы не называли кодового слова»). The actions still waiting for a yes are
+    # named: a «да» may answer a question that is out of sight now.
+    if left_out and messages and messages[0]["role"] == "user":
+        note = (
+            f"[Начало этого чата не поместилось: ранних сообщений — {left_out}, ты их не видишь. Если пользователь "
+            "ссылается на то, чего здесь нет, не говори, что этого не было, — скажи, что начало разговора тебе "
+            "не видно, и попроси повторить."
+        )
+        waiting = pending_actions(session_id)
+        if waiting:
+            note += " Ждут ответа пользователя: " + "; ".join(f"action_id {event_id} — {what}" for event_id, what in waiting) + "."
+        messages[0] = {**messages[0], "content": f"{note}]\n\n{messages[0]['content']}"}
 
     return messages
+
+
+def _left_out(session_id: str, first_id: int) -> int:
+    """The user's and assistant's messages before the window."""
+    with session() as db:
+        return (
+            db.query(func.count(ChatMessage.id))
+            .filter(ChatMessage.session_id == session_id, ChatMessage.id < first_id, ChatMessage.role.in_(("user", "assistant")))
+            .scalar()
+        ) or 0
+
+
+def pending_actions(session_id: str) -> list[tuple[int, str]]:
+    """The chat's actions asked about and not answered yet: (action_id, what), newest last."""
+    with session() as db:
+        events = (
+            db.query(TraceEvent)
+            .filter(TraceEvent.session_id == session_id, TraceEvent.status == "needs_approval")
+            .order_by(TraceEvent.id)
+            .all()
+        )
+
+    return [(event.id, f"«{(event.result or {}).get('preview', {}).get('title') or event.tool}» {truncate(json.dumps(event.args, ensure_ascii=False), 200)}") for event in events]
 
 
 def _size(row: ChatMessage) -> int:

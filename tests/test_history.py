@@ -34,8 +34,11 @@ def test_earlier_turns_are_cut_by_their_size_not_their_number(settings):
 
     messages = history.llm_history(session_id, chars=20000)
 
-    assert [m["content"][:8] for m in messages] == ["письмо 1", "ответ 1", "письмо 2", "ответ 2", "что было"]
-    assert sum(len(m["content"]) for m in messages) <= 20000
+    # The model is told what it does not see, or it denies it was ever said.
+    note, first = messages[0]["content"].split("]\n\n", 1)
+    assert note.startswith("[Начало этого чата не поместилось: ранних сообщений — 2")
+    assert [m["content"][:8] for m in [{"content": first}, *messages[1:]]] == ["письмо 1", "ответ 1", "письмо 2", "ответ 2", "что было"]
+    assert sum(len(m["content"]) for m in messages) <= 20000 + len(note) + 2
 
 
 def test_a_turn_too_long_by_itself_cuts_its_earliest_results(settings):
@@ -49,7 +52,9 @@ def test_a_turn_too_long_by_itself_cuts_its_earliest_results(settings):
     results = [m["content"] for m in history.llm_history(session_id, chars=14000) if m["role"] == "tool"]
 
     assert [len(r) < 1000 for r in results] == [True, True, False, False]
-    assert results[0].startswith("файл 0") and "обрезано" in results[0]
+    # Said to be cut, so the model does not answer from its first lines as if it saw it all.
+    assert results[0].startswith("[Этот результат ты уже видел целиком, но здесь он сокращён")
+    assert "файл 0" in results[0] and "обрезано" in results[0]
 
 
 def test_a_task_notice_never_splits_a_tool_exchange(settings):
@@ -150,3 +155,19 @@ def test_a_call_the_user_never_confirmed_reads_as_not_done(settings):
     chat = history.transcript(session_id)
 
     assert "[НЕ выполнено: пользователь не подтвердил]" in chat["text"] and chat["done_tools"] == []
+
+
+def test_a_question_out_of_sight_is_still_named_when_it_waits(settings):
+    """«Да, отправляй то письмо» after two long messages got «Я не спрашивал про отправку»."""
+    session_id = history.ensure_session(None, "Отправь отчёт")
+    history.add_message(session_id, "user", "Отправь отчёт начальнику")
+    asked = history.add_message(session_id, "assistant", "Отправить?")
+    action = history.add_trace(session_id, asked, "mail.send", {"to": ["boss@company.local"]}, {"preview": {"title": "Отправить письмо"}}, "needs_approval")
+    for i in range(2):
+        history.add_message(session_id, "user", "т" * 9000)
+        history.add_message(session_id, "assistant", "принято")
+    history.add_message(session_id, "user", "Да, отправляй то письмо")
+
+    first = history.llm_history(session_id, chars=12000)[0]["content"]
+
+    assert f"action_id {action} — «Отправить письмо»" in first and "boss@company.local" in first
