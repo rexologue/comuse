@@ -6,6 +6,7 @@ import pytest
 
 from common.tools import ToolError, discover
 from internal_tools.data.map_rows import Input as MapInput, map_rows
+from tests.conftest import symlink
 
 
 GROUPS = [
@@ -269,7 +270,7 @@ async def test_fs_list_stays_in_its_folder(settings, tmp_path):
     workspace = tunables.get("workspace_dir")
     (workspace / "a.txt").write_text("a")
     (tmp_path / "outside.txt").write_text("secret")
-    (workspace / "link.txt").symlink_to(tmp_path / "outside.txt")
+    symlink(workspace / "link.txt", tmp_path / "outside.txt")
     (settings.storage.data_dir / "outputs").mkdir(parents=True, exist_ok=True)
 
     ctx = ToolContext(mode="chat", settings=settings, paths=WorkspacePaths(workspace, settings.storage.data_dir))

@@ -4,6 +4,8 @@ server's own. (A plugin of functions here: its function shows what its process g
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from common.schemas.execution import ExecContext, ExecuteRequest
@@ -15,6 +17,7 @@ from executor.plugins import store
 from executor.plugins.launch import Plugins, first_account
 from executor.registry import ToolRegistry
 from executor.runtime import ExecutorRuntime
+from tests.conftest import KILL
 from tests.test_plugins import HAVE_UV
 
 
@@ -111,7 +114,7 @@ async def test_each_account_has_a_process_of_its_own(setup):
     assert home.output["host"] == "imap.home.test"
     assert work.output["pid"] != home.output["pid"]
     # A home of the plugin's own: what a server keeps stays with the plugin.
-    assert work.output["home"].endswith("/plugins/demo/home") and work.output["home"] == home.output["home"]
+    assert Path(work.output["home"]).parts[-3:] == ("plugins", "demo", "home") and work.output["home"] == home.output["home"]
     # The secret went into the process's environment, not anywhere a log keeps.
     assert "secret-of-work" not in str(work.model_dump())
 
@@ -248,13 +251,12 @@ async def test_an_idle_account_server_is_stopped_and_the_next_call_starts_one(se
 
 async def test_an_account_server_killed_between_calls_is_started_anew(setup):
     import os
-    import signal
 
     runtime, _, account = setup
     account("work", host="imap.work.test")
     first = await _whoami(runtime, "work")
 
-    os.kill(first.output["pid"], signal.SIGKILL)
+    os.kill(first.output["pid"], KILL)
     for child in runtime.registry.upstreams["demo"]._accounts.values():
         child._last_used -= 60  # it answered a while ago: the next call asks it first
 
@@ -288,7 +290,6 @@ async def test_changing_one_account_leaves_the_others_servers_running(setup):
 
 async def test_one_accounts_server_dying_leaves_the_others(setup, monkeypatch):
     import os
-    import signal
 
     from executor import upstream as upstream_module
 
@@ -298,7 +299,7 @@ async def test_one_accounts_server_dying_leaves_the_others(setup, monkeypatch):
     account("beta", host="b.test")
 
     alpha, beta = await _whoami(runtime, "alpha"), await _whoami(runtime, "beta")
-    os.kill(alpha.output["pid"], signal.SIGKILL)
+    os.kill(alpha.output["pid"], KILL)
 
     import asyncio
     await asyncio.sleep(0.3)
@@ -325,13 +326,12 @@ async def test_a_killed_account_server_leaves_the_plugin_offered(setup):
     """kill -9 of an account's process: the plugin is still offered."""
     import asyncio
     import os
-    import signal
 
     runtime, plugins, account = setup
     account("alpha", host="a.test")
     alpha = await _whoami(runtime, "alpha")
 
-    os.kill(alpha.output["pid"], signal.SIGKILL)
+    os.kill(alpha.output["pid"], KILL)
     await asyncio.sleep(0.3)
 
     # Its next call starts it anew (test_an_account_server_killed_between_calls_is_started_anew).
@@ -343,13 +343,18 @@ async def test_accounts_changed_at_once_leave_no_process_behind(setup, settings)
     """Four accounts made and deleted in parallel: processes holding the deleted accounts'
     secrets went on with nothing tracking them, until the executor restarted."""
     import asyncio
+    import os
     import subprocess
 
     runtime, plugins, account = setup
     marker = str(settings.storage.plugins_dir)
 
     def processes() -> int:
-        listing = subprocess.run(["ps", "-axo", "command"], capture_output=True, text=True).stdout
+        command = (
+            ["powershell", "-NoProfile", "-Command", "(Get-CimInstance Win32_Process).CommandLine"]
+            if os.name == "nt" else ["ps", "-axo", "command"]
+        )
+        listing = subprocess.run(command, capture_output=True, text=True, errors="replace").stdout
         return sum(marker in line and "python" in line for line in listing.splitlines())
 
     account("zz", host="z.test")

@@ -3,6 +3,8 @@ and a fake main client that plays the executor in memory."""
 
 from __future__ import annotations
 
+import os
+import signal
 from pathlib import Path
 from typing import Any, Callable
 
@@ -45,6 +47,23 @@ def settings(env) -> Settings:
     migrate.upgrade(init_engine(settings.storage), settings.storage)
 
     return settings
+
+
+# A process killed at once, as in a crash: Windows has no SIGKILL, and os.kill there ends
+# the process with TerminateProcess whatever the signal.
+KILL = getattr(signal, "SIGKILL", signal.SIGTERM)
+
+
+def symlink(link: Path, target: Path) -> None:
+    """`link` → `target`, or the test skipped where links need a privilege the user lacks
+    (Windows without developer mode)."""
+    try:
+        link.symlink_to(target)
+
+    except OSError as e:
+        if os.name == "nt" and getattr(e, "winerror", None) == 1314:
+            pytest.skip("symlinks need developer mode or admin rights on Windows")
+        raise
 
 
 def tool_hash(name: str) -> str:

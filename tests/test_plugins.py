@@ -81,8 +81,7 @@ async def plugins(settings):
 
 
 async def _approve(settings, plugins, name="demo"):
-    store.approve(settings.storage, name, store.view(settings.storage, name, "draft")["hash"])
-    await plugins.start(name)
+    await plugins.approve(name, store.view(settings.storage, name, "draft")["hash"])
 
 
 @pytest.fixture
@@ -148,6 +147,35 @@ async def test_a_draft_changes_in_place_until_approved(settings, plugins):
     assert listed["draft"] is None and listed["current"]["hash"] == second["hash"]
     assert plugins.registry.manifest("demo.count_lines")["code_hash"] == second["hash"]
     assert not store.plugin_dir(settings.storage, "demo", "draft").exists()
+
+
+@needs_uv
+async def test_approved_code_held_by_a_process_stays_whole(settings, plugins, monkeypatch):
+    """Windows deletes no file a running process holds: the old code was deleted in place
+    up to the first such file, and the plugin was left without its code."""
+    from pathlib import Path
+
+    _save(settings)
+    await _approve(settings, plugins)
+    current = store.plugin_dir(settings.storage, "demo", "current")
+    before = store.view(settings.storage, "demo", "current", files=True)["files"]
+
+    _save(settings, files={"main.py": COUNT_LINES + "\n# v2\n"})
+    rename = Path.rename
+
+    def held(self, target):
+        if self == current:
+            raise PermissionError(32, "The process cannot access the file")
+        return rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", held)
+    monkeypatch.setattr("executor.plugins.folder.time.sleep", lambda _: None)
+
+    with pytest.raises(ToolError, match="занят"):
+        await plugins.approve("demo", store.view(settings.storage, "demo", "draft")["hash"])
+
+    assert store.view(settings.storage, "demo", "current", files=True)["files"] == before
+    assert plugins.registry.manifest("demo.count_lines") is not None
 
 
 @needs_uv

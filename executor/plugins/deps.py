@@ -138,7 +138,10 @@ def _uv(args: list[str], *, cwd: Path, cache_dir: Path, what: str) -> None:
 
     try:
         done = subprocess.run(
-            [uv_bin(), *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=_UV_TIMEOUT_SEC
+            [uv_bin(), *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=_UV_TIMEOUT_SEC,
+            # On Windows a console program started by the windowed desktop app (it has no
+            # console) gets a console window of its own: a black window flashing up.
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
 
     except subprocess.TimeoutExpired:

@@ -257,8 +257,7 @@ async def test_new_code_of_a_plugin_is_another_definition(settings):
         for marker in ("первая", "вторая"):
             code = f"def run(args, ctx):\n    return {{'lines': 0, 'out': '{marker}'}}\n"
             draft = plugins.save_draft(settings.storage, "demo", manifest={"title": "Демо", "tools": [TOOL]}, files={"main.py": code}, requirements=[])
-            plugins.approve(settings.storage, "demo", draft["hash"])
-            await running.start("demo")
+            await running.approve("demo", draft["hash"])
             hashes.append(registry.manifest("demo.count_lines")["hash"])
 
     finally:

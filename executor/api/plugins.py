@@ -5,6 +5,7 @@ writes drafts."""
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
 from typing import Any, Literal
 
 from fastapi import APIRouter, Request
@@ -93,9 +94,11 @@ async def check_draft(name: str, request: Request):
 
 @router.post("/plugins/{name}/draft/approve", summary="Approve the draft: freeze it, install its packages, start its server")
 async def approve(name: str, body: Approval, request: Request):
+    plugins = request.app.state.plugins
     before = _own_kinds(name, ("current",))
-    view = await _call(store.approve, request.app.state.settings.storage, name, body.hash)
-    await request.app.state.plugins.start(name)
+
+    with _errors():
+        view = await plugins.approve(name, body.hash)
 
     # A kind the new code no longer has (renamed, dropped): its accounts go as on removal.
     gone = await _drop_accounts(before - _own_kinds(name, ("current",)), request)
@@ -160,8 +163,14 @@ def _own_kinds(name: str, rows: tuple[str, ...] = ("current", "draft")) -> set[s
 
 
 async def _call(fn, *args, **kwargs):
-    try:
+    with _errors():
         return await asyncio.to_thread(fn, *args, **kwargs)
+
+
+@contextmanager
+def _errors():
+    try:
+        yield
 
     except store.NotFound as e:
         raise ApiError(status_code=404, message=str(e)) from e

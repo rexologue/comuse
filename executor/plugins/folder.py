@@ -8,10 +8,13 @@ left there counts too, so compiled code cannot run in place of what was read."""
 from __future__ import annotations
 
 import hashlib
+import os
 import shutil
+import time
 from pathlib import Path
 from typing import Collection, Literal
 
+from common.tools import ToolError
 from executor.plugins import deps
 
 
@@ -22,6 +25,8 @@ Which = Literal["current", "draft"]
 FILE_SUFFIXES = (".py", ".json", ".txt", ".csv", ".md", ".yaml", ".yml", ".toml")
 MAX_FILE_BYTES = 1_000_000
 MAX_TOTAL_BYTES = 5_000_000
+
+_RENAME_TRIES = 25
 
 
 def files_hash(folder: Path) -> str:
@@ -127,9 +132,45 @@ def read(folder: Path, reserved: Collection[str]) -> tuple[dict[str, str], list[
 
 def promote(storage_dir: Path, cache_dir: Path) -> None:
     """The draft folder becomes the current one (the old current goes), with its .venv
-    built anew: nothing a try of the draft left there runs in the approved code."""
-    draft, current = storage_dir / "draft", storage_dir / "current"
+    built anew: nothing a try of the draft left there runs in the approved code.
 
-    shutil.rmtree(current, ignore_errors=True)
-    draft.rename(current)
+    The old code is moved aside whole before it is deleted: a folder deleted in place and
+    stopped halfway (Windows deletes no file a running process holds) would leave the
+    approved code without its files. Moved aside or not at all, it stays whole."""
+    draft, current, old = storage_dir / "draft", storage_dir / "current", storage_dir / "retired"
+
+    # What an earlier promote could not delete (a process held it then).
+    shutil.rmtree(old, ignore_errors=True)
+
+    if current.exists():
+        try:
+            _rename(current, old)
+
+        except OSError as e:
+            raise ToolError(f"Прежний код плагина занят его процессом, новый не поставлен: {e.strerror or e}") from e
+
+    try:
+        draft.rename(current)
+
+    except OSError:
+        # The old code back in its place: approved code is never left with none.
+        if old.exists() and not current.exists():
+            old.rename(current)
+        raise
+
+    shutil.rmtree(old, ignore_errors=True)
     deps.ensure_venv(current, cache_dir, fresh=True)
+
+
+def _rename(source: Path, target: Path) -> None:
+    # Windows lets go of a stopped process's files a moment after it ends.
+    for attempt in range(_RENAME_TRIES):
+        try:
+            source.rename(target)
+            return
+
+        except PermissionError:
+            if os.name != "nt" or attempt == _RENAME_TRIES - 1:
+                raise
+
+            time.sleep(0.2)

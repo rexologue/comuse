@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-import signal
 import time
 
 import pytest
@@ -18,6 +17,7 @@ from executor.plugins import store
 from executor.plugins.launch import Plugins, kind_of
 from executor.plugins.manifest import PluginManifest
 from executor.registry import ToolRegistry
+from tests.conftest import KILL
 from tests.test_plugin_accounts import MANIFEST as ACCOUNT_MANIFEST, WHOAMI
 from tests.test_plugins import COUNT_LINES, HAVE_UV, TOOL
 from tests.test_upstream import _upstream
@@ -42,7 +42,7 @@ async def test_a_server_whose_process_died_meanwhile_is_started_anew(monkeypatch
 
     try:
         pid = (await server.call("pid", {})).structuredContent["result"]
-        os.kill(int(pid), signal.SIGKILL)
+        os.kill(int(pid), KILL)
         await asyncio.sleep(0.3)
 
         answer = await server.call("add", {"a": 1, "b": 2})

@@ -8,6 +8,7 @@ import pytest
 import internal_tools.docs  # noqa: F401 — declares data:templates
 from common.tools import PermissionDenied, ToolError
 from executor.paths import WorkspacePaths
+from tests.conftest import symlink
 
 
 @pytest.fixture
@@ -40,7 +41,7 @@ def test_escapes_are_refused(roots, ref):
 def test_symlink_out_of_workspace_is_refused(roots, tmp_path):
     workspace, data = roots
     (tmp_path / "outside").mkdir()
-    (workspace / "link").symlink_to(tmp_path / "outside")
+    symlink(workspace / "link", tmp_path / "outside")
 
     with pytest.raises(PermissionDenied):
         WorkspacePaths(workspace, data).read_path("link/file.txt")

@@ -212,6 +212,31 @@ class Plugins:
         self.errors.pop(name, None)
 
 
+    async def approve(self, name: str, seen_hash: str) -> dict[str, Any]:
+        """The draft the person read becomes the approved code (store.approve), and its
+        server starts in place of the old code's.
+
+        Windows deletes neither a running program's files nor a folder a process works in:
+        there the old code's servers stop before its folder goes (a call in progress is
+        cut, as on a restart). Elsewhere they go on until the new code's server takes over."""
+        stopped = os.name == "nt" and store.row(name, "current") is not None
+        if stopped:
+            await self.stop(name, "одобряется новый код плагина")
+
+        try:
+            view = await asyncio.to_thread(store.approve, self.storage, name, seen_hash)
+
+        except BaseException:
+            if stopped:
+                # Not approved: the old code goes on.
+                await self.start(name)
+            raise
+
+        await self.start(name)
+
+        return view
+
+
     async def stop(self, name: str, why: str = "") -> None:
         async with self._lock(name):
             await self._stop(name, why)

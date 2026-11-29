@@ -1,7 +1,7 @@
 # Программа для рабочего стола
 
 Как собрать `comuse.app` из исходников и поставить его в «Программы» на macOS. Для
-Windows — короткий раздел в конце.
+Windows — раздел [в конце](#windows).
 
 `comuse.app` — весь агент в одном окне: шесть сервисов, собранный веб-интерфейс, свой
 Python и uv. Двойной клик — и он работает, без терминала, браузера и `.env`. Как он
@@ -239,10 +239,68 @@ ditto dist/comuse.app /Applications/comuse.app
 
 ## Windows
 
-Не проверялось. Порядок тот же, на компьютере с Windows: Git, uv и Node.js, затем
-шаги 1–4 в PowerShell. Получится папка `dist\comuse` с `comuse.exe`; «установка» —
-скопировать эту папку, например, в `%LOCALAPPDATA%\Programs\comuse` и сделать ярлык на
-`comuse.exe` на рабочем столе или в меню «Пуск». Окну нужен WebView2 — в Windows 10 и
-11 он обычно уже стоит. SmartScreen при первом запуске предупредит о неизвестном
-издателе: «Подробнее» → «Выполнить в любом случае». Данные — в
-`%LOCALAPPDATA%\comuse`.
+Проверено на Windows 11 (x64): сборка, окно, второе окно, закрытие, плагины (с
+пакетами и повторным одобрением), ключи в хранилище Windows, тесты.
+
+**Что нужно:** [Git](https://git-scm.com/download/win), [uv](https://docs.astral.sh/uv/)
+(`winget install astral-sh.uv`), Node.js 20+ (`winget install OpenJS.NodeJS.LTS`).
+Окну нужен WebView2 — в Windows 10 и 11 он уже стоит; если нет, ставится с сайта
+Microsoft («WebView2 Runtime»).
+
+**Сборка** — шаги 1–4 в PowerShell, те же команды:
+
+```powershell
+uv sync --extra dev --extra desktop
+```
+
+```powershell
+cd web; npm ci; npm run build; cd ..
+```
+
+```powershell
+uv run --extra desktop pyinstaller comuse.spec --noconfirm
+```
+
+Получится папка `dist\comuse` (около 170 МБ) с `comuse.exe` и `_internal` рядом —
+программа это вся папка, не один exe.
+
+**Установка** — скопировать папку и сделать ярлык в меню «Пуск»:
+
+```powershell
+Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Programs\comuse" -ErrorAction SilentlyContinue; Copy-Item -Recurse dist\comuse "$env:LOCALAPPDATA\Programs\comuse"
+```
+
+```powershell
+$s = (New-Object -ComObject WScript.Shell).CreateShortcut("$env:APPDATA\Microsoft\Windows\Start Menu\Programs\comuse.lnk"); $s.TargetPath = "$env:LOCALAPPDATA\Programs\comuse\comuse.exe"; $s.Save()
+```
+
+Перед заменой закройте comuse: файлы работающей программы Windows не даёт перезаписать.
+
+**Первый запуск.** SmartScreen предупредит о неизвестном издателе (программа не
+подписана): «Подробнее» → «Выполнить в любом случае». Собранная на этом же компьютере
+обычно открывается без вопроса. Дальше — как в разделе 6.
+
+| Что | Где |
+| --- | --- |
+| программа | `%LOCALAPPDATA%\Programs\comuse` |
+| данные, журналы (`data\logs\agent.log`), необязательный `.env` | `%LOCALAPPDATA%\comuse` |
+| рабочая папка | `%USERPROFILE%\Documents\comuse`, или выбранная в настройках |
+| пароли аккаунтов и ключи LLM | «Диспетчер учётных данных» → «Учётные данные Windows», записи `fintech2026` и `fintech2026-llm` |
+
+**Удаление:** закрыть comuse, удалить `%LOCALAPPDATA%\Programs\comuse`, ярлык в
+«Пуске» и данные `%LOCALAPPDATA%\comuse`; по желанию — записи в «Диспетчере учётных
+данных».
+
+Особенности Windows:
+
+- **Новый код плагина.** Windows не удаляет файлы работающей программы, поэтому при
+  одобрении новой версии плагина его процессы сначала останавливаются (вызов, который
+  шёл в этот момент, прерывается, как при перезапуске), и только потом код заменяется.
+  На macOS старый процесс работает, пока его не сменит новый.
+- **Тесты** (`uv run --extra dev pytest`) проходят; два теста про символические
+  ссылки пропускаются без режима разработчика («Параметры» → «Для разработчиков»):
+  создавать ссылки Windows иначе не даёт.
+- Если запускать `comuse.exe` из программы, упакованной как MSIX (например, из
+  терминала внутри такого приложения), Windows подменяет `%LOCALAPPDATA%` на папку этого
+  приложения, и данные лягут туда. Запуск из «Пуска» или Проводника — в обычную
+  `%LOCALAPPDATA%\comuse`.
