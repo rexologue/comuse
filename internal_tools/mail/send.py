@@ -22,7 +22,7 @@ class Input(ToolInput):
     attachments: list[WorkspacePath] = Field(default_factory=list, description="Пути файлов для вложения")
     in_reply_to: int | None = Field(
         default=None,
-        description="UID письма, на которое это ответ (из mail.search): письмо встанет в его цепочку, к теме добавится Re:",
+        description="UID письма, на которое это ответ (из mail.search): письмо встанет в его цепочку, к subject добавится Re: (для ответа в той же теме subject — тема исходного письма)",
     )
     in_reply_to_folder: str = Field(default="INBOX", description="Папка письма из in_reply_to")
     reply_to: EmailAddress | None = Field(default=None, description="Куда отвечать на это письмо, если не отправителю")

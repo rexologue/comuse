@@ -160,3 +160,23 @@ def test_a_merged_cell_keeps_the_row_under_its_header_and_tsv_is_read(tmp_path):
 
     (tmp_path / "t.tsv").write_text("a\tb\n1\t2\n", encoding="utf-8")
     assert "1\t2" in read_document(tmp_path / "t.tsv")
+
+
+def test_template_syntax_in_the_example_stays_text(tmp_path):
+    """«Подставьте {{ A1 }}» in the example: the template could not be filled."""
+    from docx import Document
+
+    from internal_tools.docs.fill_template import _render
+    from internal_tools.docs.make_template import TemplateField, _make
+    from internal_tools.docs.reader import read_document
+
+    document = Document()
+    document.add_paragraph("Клиент: Альфа")
+    document.add_paragraph("Подставьте {{ A1 }} и {% if x %} как есть")
+    document.save(str(tmp_path / "ex.docx"))
+
+    _make(tmp_path / "ex.docx", tmp_path / "t.docx", [TemplateField(name="client", description="", example="Альфа")], [])
+    _render(tmp_path / "t.docx", {"client": "Бета"}, {}, tmp_path / "out.docx")
+
+    filled = read_document(tmp_path / "out.docx")
+    assert "Клиент: Бета" in filled and "Подставьте {{ A1 }} и {% if x %} как есть" in filled

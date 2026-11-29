@@ -106,3 +106,15 @@ async def test_lock_and_hidden_files_are_not_listed_and_a_broken_one_does_not_st
 
     with pytest.raises(ToolError, match="не открывается"):
         await read(ReadIn(path="Отчёты/broken.docx"), ctx)
+
+
+@pytest.mark.parametrize("target, says", [("Отчёт.docx", "не текстовый"), ("data.xlsx", "не текстовый"), ("data:templates/t.txt", "шаблоны")])
+def test_fs_write_does_not_put_text_where_text_breaks_a_file(settings, env, target, says):
+    from common.tools import ToolContext
+    from executor.paths import WorkspacePaths
+    from internal_tools.fs.write import Input, _check
+
+    ctx = ToolContext(mode="chat", settings=settings, paths=WorkspacePaths(env / "workspace", settings.storage.data_dir))
+
+    with pytest.raises(ToolError, match=says):
+        _check(Input(path=target, content="текст"), ctx)

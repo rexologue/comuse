@@ -106,7 +106,13 @@ def format_number(value: Any, decimals: int = 0) -> str:
 
     if number is None:
         raise ValueError(f"«{shorten(str(value))}» — не число")
-    text = f"{number:,.{int(decimals)}f}".replace(",", "\u00a0")
+
+    # Money rounds half up, from the number as written: 2.675 is 2,68 (a float holds
+    # 2.67499…, and Python rounds halves to even).
+    from decimal import ROUND_HALF_UP, Decimal
+
+    exact = Decimal(repr(number)).quantize(Decimal(1).scaleb(-int(decimals)), rounding=ROUND_HALF_UP)
+    text = f"{exact:,.{int(decimals)}f}".replace(",", "\u00a0")
 
     return text.replace(".", ",") if decimals else text
 

@@ -40,7 +40,16 @@ def cron_trigger(expr: str) -> CronTrigger:
             f"не числами: «{days}» планировщик понял бы не так, как обычный cron"
         )
 
-    trigger = CronTrigger.from_crontab(expr)
+    # «last» with a weekday ran only in a month ending on that weekday (the scheduler
+    # needs both): it means the last such weekday of the month — «0 9 last * FRI» is the
+    # last Friday, as people say it.
+    if len(fields) == 5 and fields[2].lower() == "last" and days not in ("", "*"):
+        if days.upper() not in _DAYS:
+            raise ValueError(f"«last» с днями недели — только с одним днём: «0 9 last * FRI» — последняя пятница месяца, а не «{days}»")
+        minute, hour, _, month, _ = fields
+        trigger = CronTrigger(minute=minute, hour=hour, day=f"last {days.lower()}", month=month)
+    else:
+        trigger = CronTrigger.from_crontab(expr)
 
     # 31 April, 30 February: a schedule that is accepted and never comes.
     if trigger.get_next_fire_time(None, datetime.now(timezone.utc)) is None:
@@ -179,6 +188,10 @@ def _days(dom: str, month: str, dow: str) -> str | None:
         if all(name in _DAYS for name in names):
             return "по " + ", ".join(_DAYS[name] for name in names)
         return None
+
+    if dom.lower() == "last" and dow in _DAY_TO:
+        day = _DAY_TO[dow]
+        return f"{'в последнюю' if day in ('среду', 'пятницу', 'субботу') else 'в последнее' if day == 'воскресенье' else 'в последний'} {day} месяца"
 
     if dow != "*":
         # The scheduler runs it when both the day and the weekday fit (cron: either): days

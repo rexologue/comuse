@@ -5,7 +5,7 @@ from typing import Literal
 
 from pydantic import Field, model_validator
 
-from common.tools import ToolContext, ToolInput, ToolOutput, tool
+from common.tools import ToolContext, ToolError, ToolInput, ToolOutput, tool
 from internal_tools.mail.accounts import mailbox
 from internal_tools.mail.adapters import imap_smtp
 from internal_tools.mail.labels import Label
@@ -73,13 +73,20 @@ async def mark(inp: Input, ctx: ToolContext) -> Output:
     account = mailbox(ctx)
 
     if ctx.dry_run:
+        # Read only: which letters are there and where a role's folder is, as the run would find them.
+        seen = await asyncio.to_thread(imap_smtp.preview_mark, account.config, account.secret, folder=inp.folder, uids=inp.uids, move_to_role=inp.move_to_role)
+        if not seen["found"]:
+            raise ToolError(f"Писем {', '.join(map(str, inp.uids))} в «{inp.folder}» нет")
+
         changes = [_SAID[name][0 if on else 1] for name, on in inp.flags().items()]
         changes += [f"метки {', '.join(inp.add_labels)}"] if inp.add_labels else []
         changes += [f"снять метки {', '.join(inp.remove_labels)}"] if inp.remove_labels else []
         changes += [f"переложить в «{inp.move_to}»"] if inp.move_to else []
-        changes += [f"переложить {_ROLES[inp.move_to_role]}"] if inp.move_to_role else []
-        ctx.log(f"Пробный запуск: письма {', '.join(map(str, inp.uids))} в «{inp.folder}» не тронуты; было бы: {', '.join(changes)}")
-        return Output(uids=inp.uids, folder=inp.move_to or inp.folder)
+        changes += [f"переложить {_ROLES[inp.move_to_role]} («{seen['target']}»)"] if inp.move_to_role else []
+        ctx.log(f"Пробный запуск: письма {', '.join(map(str, seen['found']))} в «{inp.folder}» не тронуты; было бы: {', '.join(changes)}")
+        if seen["missing"]:
+            ctx.log(f"Писем {', '.join(map(str, seen['missing']))} в «{inp.folder}» нет: их бы не тронули")
+        return Output(uids=seen["found"], missing=seen["missing"], folder=seen["target"] or inp.move_to or inp.folder)
 
     done = await asyncio.to_thread(
         imap_smtp.mark,

@@ -283,8 +283,30 @@ def _occurrences(example: str, text: str) -> list[int]:
     return [match.start() for match in re.finditer(left + re.escape(example) + right, text)]
 
 
+# Template syntax the document itself has («{{ A1 }}» in an instruction, «{% if %}»): text.
+_JINJA = re.compile(r"\{\{|\}\}|\{%|%\}|\{#|#\}")
+
+
+def _escape_jinja(document) -> None:
+    """The document's own «{{ … }}» and «{% … %}» stay text in the template: left as they
+    were, a filled template would read them as its own markup (and fail on them)."""
+    from docx.oxml.ns import qn
+
+    roots = [document.element]
+    for section in document.sections:
+        for part in (section.header, section.first_page_header, section.even_page_header, section.footer, section.first_page_footer, section.even_page_footer):
+            if not part.is_linked_to_previous:
+                roots.append(part._element)
+
+    for root in roots:
+        for node in root.iter(qn("w:t")):
+            if node.text and _JINJA.search(node.text):
+                node.text = _JINJA.sub(lambda m: "{{ '" + m.group(0) + "' }}", node.text)
+
+
 def _apply_markup(document, target: Path, fields: list[TemplateField], tables: list[TemplateTable]) -> dict[str, Any]:
     example_context: dict[str, Any] = {}
+    _escape_jinja(document)
 
     for spec in tables:
         rows = list(document.tables[spec.table - 1].rows)

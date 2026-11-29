@@ -107,6 +107,7 @@ async def test_labels_in_a_dry_run_are_only_said(monkeypatch):
     from internal_tools.mail.mark import Input, mark
 
     monkeypatch.setattr(imap_smtp, "mark", lambda *a, **k: pytest.fail("a dry run labelled a letter"))
+    monkeypatch.setattr(imap_smtp, "preview_mark", lambda *a, uids, **k: {"found": uids, "missing": [], "target": None})
     ctx = _send_context("run", {}, dry_run=True)
 
     await mark(Input(account="work", uids=[7], add_labels=["processed"]), ctx)

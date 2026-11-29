@@ -228,12 +228,20 @@ async def test_mark_touches_nothing_in_a_dry_run(monkeypatch):
     from internal_tools.mail.mark import Input, mark
 
     monkeypatch.setattr(imap_smtp, "mark", lambda *a, **k: pytest.fail("a dry run marked a letter"))
+    # Read only: letter 9 is not there, the trash is «Удалённые» on this server.
+    monkeypatch.setattr(imap_smtp, "preview_mark", lambda *a, uids, **k: {"found": [u for u in uids if u != 9], "missing": [9] if 9 in uids else [], "target": "Удалённые"})
     ctx = _send_context("run", {}, dry_run=True)
 
-    out = await mark(Input(account="work", uids=[7, 8], seen=True, flagged=False, move_to_role="trash"), ctx)
+    out = await mark(Input(account="work", uids=[7, 8, 9], seen=True, flagged=False, move_to_role="trash"), ctx)
 
-    assert out.uids == [7, 8]
-    assert ctx.logs == ["Пробный запуск: письма 7, 8 в «INBOX» не тронуты; было бы: прочитано, не важное, переложить в корзину"]
+    assert out.uids == [7, 8] and out.missing == [9] and out.folder == "Удалённые"
+    assert ctx.logs == [
+        "Пробный запуск: письма 7, 8 в «INBOX» не тронуты; было бы: прочитано, не важное, переложить в корзину («Удалённые»)",
+        "Писем 9 в «INBOX» нет: их бы не тронули",
+    ]
+
+    with pytest.raises(ToolError, match="нет"):
+        await mark(Input(account="work", uids=[9], seen=True), ctx)
 
 
 async def test_folders_lists_the_folders_with_their_roles(monkeypatch):

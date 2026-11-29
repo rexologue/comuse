@@ -173,8 +173,9 @@ def _imap_date(day: date) -> str:
 def _fetch_headers(imap: imaplib.IMAP4, uids: list[int], fields: str = "FROM TO SUBJECT DATE") -> dict[int, tuple[bytes, list[str]]]:
     """uid → (its headers, its flags)."""
     status, parts = imap.uid("FETCH", ",".join(map(str, uids)), f"(UID FLAGS INTERNALDATE BODY.PEEK[HEADER.FIELDS ({fields})])")
+    # Not an empty batch: fifty letters left out of a search unseen.
     if status != "OK":
-        return {}
+        raise ToolError(f"Сервер не отдал заголовки писем ({len(uids)} шт.): {folders.said(parts)}")
 
     # Some servers put the UID (and the flags) after the headers: imaplib gives them as
     # the next item, `b' UID 5 FLAGS (\\Seen))'`.
@@ -378,6 +379,29 @@ def _flags(match: re.Match | None) -> list[str]:
 FLAGS = {"seen": r"\Seen", "flagged": r"\Flagged", "answered": r"\Answered"}
 
 
+def _there(imap: imaplib.IMAP4, uids: list[int]) -> tuple[list[int], list[int]]:
+    """Of `uids`, those in the selected folder and those not."""
+    status, data = imap.uid("SEARCH", "UID", ",".join(map(str, uids)))
+    there = {int(uid) for uid in ((data or [None])[0] or b"").split()} if status == "OK" else set()
+
+    return [uid for uid in uids if uid in there], [uid for uid in uids if uid not in there]
+
+
+def preview_mark(config: dict[str, Any], secret: str, *, folder: str, uids: list[int], move_to_role: str | None) -> dict[str, Any]:
+    """What mark() would do, nothing changed: which letters are there, and the folder a
+    role names on this server (a dry run said «INBOX» for the archive)."""
+    with _imap(config, secret) as imap:
+        _select(imap, folder, readonly=True)
+        found, missing = _there(imap, uids)
+        target = None
+        if move_to_role == "inbox":
+            target = "INBOX"
+        elif move_to_role is not None:
+            target = folders.special_folder(imap, move_to_role)
+
+    return {"found": found, "missing": missing, "target": target}
+
+
 def mark(
     config: dict[str, Any],
     secret: str,
@@ -398,10 +422,7 @@ def mark(
         _select(imap, folder, readonly=False)
 
         # MOVE and COPY of a UID that is not there answer OK and do nothing.
-        status, data = imap.uid("SEARCH", "UID", ",".join(map(str, uids)))
-        there = {int(uid) for uid in ((data or [None])[0] or b"").split()} if status == "OK" else set()
-        found = [uid for uid in uids if uid in there]
-        missing = [uid for uid in uids if uid not in there]
+        found, missing = _there(imap, uids)
         if not found:
             raise ToolError(f"Писем {', '.join(map(str, uids))} в «{folder}» нет")
 
