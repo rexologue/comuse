@@ -28,6 +28,8 @@ class Document(BaseModel):
     text_length: int = 0
     # With `find`: how many lines have it.
     matches: int | None = None
+    # Not read (one of several): why.
+    error: str | None = None
 
 
 class Output(ToolOutput):
@@ -59,7 +61,16 @@ async def read(inp: Input, ctx: ToolContext) -> Output:
     documents, texts = [], []
     for ref in refs:
         path = ctx.read_path(ref)
-        text = await asyncio.to_thread(read_document, path)
+        try:
+            text = await asyncio.to_thread(read_document, path)
+
+        except ToolError as e:
+            # One file of several that cannot be read: said in its place, the others read.
+            if len(refs) == 1:
+                raise
+            documents.append(Document(path=ctx.to_ref(path), truncated=False, error=str(e)))
+            texts.append(f"(не прочитан: {e})")
+            continue
 
         if inp.find is not None:
             found, count = _found(text[inp.offset :], inp.find, inp.offset)

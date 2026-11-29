@@ -22,13 +22,13 @@ def read_document(path: Path) -> str:
     suffix = path.suffix.lower()
 
     if suffix == ".docx":
-        return _read_docx(path)
+        return _broken_as_words(path, _read_docx)
 
     if suffix in (".xlsx", ".xlsm"):
-        return _read_xlsx(path)
+        return _broken_as_words(path, _read_xlsx)
 
     if suffix == ".pdf":
-        return _read_pdf(path)
+        return _broken_as_words(path, _read_pdf)
 
     if suffix in TEXT_SUFFIXES:
         return _read_text(path)
@@ -36,7 +36,20 @@ def read_document(path: Path) -> str:
     if suffix == ".eml":
         return _read_eml(path)
 
-    raise ToolError(f"Формат `{suffix}` пока не поддерживается")
+    raise ToolError(f"«{path.name}»: формат `{suffix or 'без расширения'}` пока не поддерживается")
+
+
+def _broken_as_words(path: Path, read) -> str:
+    """A file that is not what its name says (a broken .docx, a renamed one): said with
+    its name, not as PackageNotFoundError with the server's full path."""
+    try:
+        return read(path)
+
+    except ToolError:
+        raise
+
+    except Exception as e:
+        raise ToolError(f"«{path.name}» не открывается как {path.suffix.lower()}: файл повреждён или это файл другого вида") from e
 
 
 def cell_to_text(value) -> str:

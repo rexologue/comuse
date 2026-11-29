@@ -80,3 +80,29 @@ async def test_docs_read_finds_lines_in_a_long_document(settings, env):
 
     missing = await read(Input(path="long.txt", find="нет такого"), ctx)
     assert missing.documents[0].matches == 0 and "не найдено" in missing.text
+
+
+async def test_lock_and_hidden_files_are_not_listed_and_a_broken_one_does_not_stop_the_rest(settings, env):
+    from common.tools import ToolContext
+    from executor.paths import WorkspacePaths
+    from internal_tools.docs.read import Input as ReadIn, read
+    from internal_tools.fs.list import Input as ListIn, list_files
+
+    folder = env / "workspace" / "Отчёты"
+    folder.mkdir()
+    (folder / "a.txt").write_text("первый", encoding="utf-8")
+    (folder / "~$a.docx").write_bytes(b"lock")
+    (folder / ".hidden.txt").write_text("x", encoding="utf-8")
+    (folder / "broken.docx").write_bytes(b"not a zip")
+    ctx = ToolContext(mode="chat", settings=settings, paths=WorkspacePaths(env / "workspace", settings.storage.data_dir))
+
+    listed = [f.name for f in (await list_files(ListIn(folder="Отчёты"), ctx)).files]
+    assert listed == ["a.txt", "broken.docx"]
+    assert len((await list_files(ListIn(folder="Отчёты", hidden=True), ctx)).files) == 4
+
+    out = await read(ReadIn(path=["Отчёты/a.txt", "Отчёты/broken.docx"]), ctx)
+    assert "первый" in out.text and "broken.docx» не открывается как .docx" in out.documents[1].error
+    assert str(env) not in out.text
+
+    with pytest.raises(ToolError, match="не открывается"):
+        await read(ReadIn(path="Отчёты/broken.docx"), ctx)

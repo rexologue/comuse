@@ -17,6 +17,7 @@ class Input(ToolInput):
     recursive: bool = Field(default=False, description="Искать и во вложенных папках")
     modified_from: str | None = Field(default=None, description="Изменён не раньше этой даты (YYYY-MM-DD, включительно)")
     modified_to: str | None = Field(default=None, description="Изменён не позже этой даты (YYYY-MM-DD, включительно)")
+    hidden: bool = Field(default=False, description="Показать и служебные файлы: скрытые (.имя) и временные Office (~$имя)")
 
 
 class FileInfo(BaseModel):
@@ -53,12 +54,12 @@ async def list_files(inp: Input, ctx: ToolContext) -> Output:
 
     # A recursive walk over a network share takes long: off the event loop, so other
     # calls keep going and the timeout can fire.
-    files = await asyncio.to_thread(_scan, folder, inp.pattern, inp.recursive, since, until, ctx)
+    files = await asyncio.to_thread(_scan, folder, inp.pattern, inp.recursive, since, until, ctx, inp.hidden)
 
     return Output(files=files)
 
 
-def _scan(folder, pattern: str, recursive: bool, since: date | None, until: date | None, ctx: ToolContext) -> list[FileInfo]:
+def _scan(folder, pattern: str, recursive: bool, since: date | None, until: date | None, ctx: ToolContext, hidden: bool = False) -> list[FileInfo]:
     # As people mean a mask: «*.pdf» finds «SCAN01.PDF» too, and «Отчёт [final]*» is the
     # name with brackets, not a set of letters — a mask finding nothing silently would
     # make a task (on_empty: skip) quietly do nothing.
@@ -68,6 +69,11 @@ def _scan(folder, pattern: str, recursive: bool, since: date | None, until: date
 
     for path in sorted(matches):
         if not path.is_file():
+            continue
+
+        # «~$Продажи.xlsx» is the lock file of an open workbook, «.hidden» a file nobody
+        # put there to work on: a task over «*.xlsx» failed on them.
+        if not hidden and any(part.startswith((".", "~$")) for part in path.relative_to(folder).parts):
             continue
 
         # A link out of the workspace (or into the agent's own data) is not listed.

@@ -645,3 +645,27 @@ async def test_a_long_output_is_logged_with_every_field(settings):
     [step] = [e for e in run_log("run_1") if e["kind"] == "step"]
     assert step["output"]["attachments"] == ["data:outputs/a.pdf"] and step["output"]["truncated"] is False
     assert "обрезано" in step["output"]["text"]
+
+
+async def test_an_outer_item_with_a_failed_inner_item_does_not_get_its_mark(settings):
+    """Nested foreach: an inner item failed (skipped by on_error), the outer item was
+    marked failed — and its «processed» step ran all the same."""
+    spec = {
+        "title": "Папки и файлы",
+        "steps": [
+            {"id": "folders", "foreach": "{{ ['A', 'B'] }}", "as": "folder", "on_error": "skip", "steps": [
+                {"id": "files", "foreach": "{{ [folder ~ '/1.txt', folder ~ '/2.txt'] }}", "as": "file", "on_error": "skip",
+                 "steps": [{"id": "move", "tool": "fs.move", "args": {"src": "{{ file }}", "dst": "Архив/"}, "on_error": "skip"}]},
+                {"id": "mark", "tool": "fs.list", "args": {"folder": "{{ folder }}"}},
+            ]},
+        ],
+    }
+
+    def move(args, ctx):
+        return {"status": "error", "error": "занят"} if args["src"] == "A/2.txt" else {"output": {"path": "Архив/x"}}
+
+    main = FakeMain({**_tools(), "fs.move": move})
+    await RunEngine(main).execute(_make_run(spec))
+
+    marked = [c["args"]["folder"] for c in main.calls if c["tool"] == "fs.list"]
+    assert marked == ["B"]

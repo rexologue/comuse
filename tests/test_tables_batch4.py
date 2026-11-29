@@ -38,6 +38,15 @@ def test_a_merged_cell_is_the_value_of_every_row_it_covers(tmp_path):
     assert columns == ["Регион", "Сумма"] and [row[0] for row in rows] == ["Север", "Север", "Север", "Юг"]
 
 
+def test_a_number_merged_over_rows_counts_once(tmp_path):
+    """One amount of 1000 merged over three rows summed as 2800 with the others."""
+    path = _workbook(tmp_path / "v.xlsx", [["Договор", "Этап", "Сумма"], ["Д-1", "аванс", 1000], ["Д-1", "поставка", None], ["Д-1", "акт", None], ["Д-2", "всё", 400]], merge=["C2:C4"])
+
+    columns, rows = read_sheet(path)
+
+    assert [row[2] for row in rows] == [1000, None, None, 400]
+
+
 def test_a_header_twice_keeps_both_columns_and_a_title_above_is_skipped(tmp_path):
     path = _workbook(tmp_path / "d.xlsx", [["Продажи за март"], [], ["Клиент", "Сумма", "Сумма"], ["Альфа", 100, 1]])
 

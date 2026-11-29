@@ -2,7 +2,9 @@
 and xlsx.aggregate so that both see the same table.
 
 - A merged cell holds its value in every cell it covers (a region over three rows
-  is the region of each of them), not in the first one only.
+  is the region of each of them), not in the first one only — but a number merged over
+  several rows only in its first row: one amount of 1000 over three rows is 1000, not
+  3000, in the totals.
 - Columns with the same header are «Сумма», «Сумма (2)»: a later one does not hide an
   earlier one.
 - The header is the row the caller names (a title above the table is common).
@@ -94,7 +96,9 @@ def _xlsx_rows(path: Path, sheet: str | None) -> list[tuple[Any, ...]]:
         if full:
             for merged in worksheet.merged_cells.ranges:
                 value = worksheet.cell(merged.min_row, merged.min_col).value
-                for r in range(merged.min_row, merged.max_row + 1):
+                # A number over several rows is one number: in its first row only.
+                last_row = merged.min_row if _is_number(value) else merged.max_row
+                for r in range(merged.min_row, last_row + 1):
                     for c in range(merged.min_col, merged.max_col + 1):
                         if r - 1 < len(rows) and c - 1 < len(rows[r - 1]):
                             rows[r - 1][c - 1] = value
@@ -172,3 +176,7 @@ def _guess_delimiter(text: str) -> str:
             best, best_score = separator, count
 
     return best
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)

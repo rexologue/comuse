@@ -60,6 +60,9 @@ def validate_spec(data: Any, catalog: dict[str, dict[str, Any]]) -> TaskSpec:
     for name, expr in spec.variables.items():
         errors += [f"variables.{name}: {err}" for err in templating.check_syntax(expr)]
 
+        if name in templating.referenced_names(expr):
+            errors.append(f"variables.{name}: переменная ссылается сама на себя — её значения при этом ещё нет")
+
         # Variables are made top down: one below is not there yet when this one is.
         later = templating.referenced_names(expr) & (variable_names - above - {name})
         if later:
@@ -73,11 +76,11 @@ def validate_spec(data: Any, catalog: dict[str, dict[str, Any]]) -> TaskSpec:
                 "пользователь, впиши в аргументы шага, а вычисляемое (дата) — выражением"
             )
 
-        unknown = templating.referenced_names(expr) - templating.BUILTIN_NAMES - variable_names
+        unknown = templating.referenced_names(expr) - templating.SCOPE_NAMES - variable_names
         if unknown:
             errors.append(f"variables.{name}: неизвестные имена {sorted(unknown)}")
 
-    scope = templating.BUILTIN_NAMES | variable_names
+    scope = templating.SCOPE_NAMES | variable_names
     _check_steps(spec.steps, scope, {}, catalog, errors, path="steps", known=_known_before_run(spec))
 
     if errors:
@@ -112,6 +115,10 @@ def _check_steps(
             _check_output_refs(step.when, outputs, catalog, f"{where}.when", errors)
 
         if step.foreach is not None:
+            # The item's name hides what has it: today, a variable, a step above.
+            taken = (templating.BUILTIN_NAMES | visible) & {step.as_}
+            if taken:
+                errors.append(f"{where}.as: «{step.as_}» уже занято (встроенное имя, переменная или шаг выше) — назови элемент иначе")
             errors += [f"{where}.foreach: {err}" for err in templating.check_expression(step.foreach)]
             _check_names(templating.expression_names(step.foreach), visible, f"{where}.foreach", errors)
             _check_output_refs(step.foreach, outputs, catalog, f"{where}.foreach", errors)
@@ -342,7 +349,7 @@ def _check_names(names: set[str], visible: set[str], where: str, errors: list[st
     if unknown:
         errors.append(
             f"{where}: ссылки на {sorted(unknown)} недоступны здесь; можно ссылаться на переменные "
-            f"и на шаги выше: {sorted(visible - templating.BUILTIN_NAMES)}"
+            f"и на шаги выше: {sorted(visible - templating.SCOPE_NAMES)}"
         )
 
 

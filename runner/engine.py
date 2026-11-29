@@ -390,6 +390,10 @@ class _Walk:
 
             if step.foreach is not None:
                 ctx[step.id] = {"output": await self._foreach(step, ctx, key)}
+                # A foreach inside an item: one of its items failed — the outer item did
+                # too, and its steps after this one (its «processed» mark) are not done.
+                if self._item_failed(prefix, key) or self._inner_failed(prefix, key):
+                    break
                 continue
 
             output = await self._tool_step(step, key, ctx)
@@ -405,6 +409,13 @@ class _Walk:
 
     def _item_failed(self, prefix: str, key: str) -> bool:
         return prefix.endswith("].") and bool((self.state.done.get(key) or {}).get("error"))
+
+
+    def _inner_failed(self, prefix: str, key: str) -> bool:
+        """Inside an item, a step of the foreach `key` failed for one of its items."""
+        return prefix.endswith("].") and any(
+            done_key.startswith(f"{key}[") and done.get("error") for done_key, done in self.state.done.items()
+        )
 
 
     async def _foreach(self, step: Step, ctx: dict[str, Any], key: str) -> list[Any]:

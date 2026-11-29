@@ -25,6 +25,9 @@ _SINGLE_EXPR = re.compile(r"^\s*\{\{(?P<expr>.*?)\}\}\s*$", re.DOTALL)
 # Names a template may use besides variables and steps: what the runner puts into every
 # run (today, now) and Jinja's own globals. Nothing else exists at run time.
 BUILTIN_NAMES = {"today", "now", "loop", "range", "dict", "lipsum", "cycler", "joiner", "namespace"}
+# What an expression may use anywhere: not `loop`, which is there only inside a
+# `{% for %}` of the same template (a `when: loop.index > 1` failed at the run).
+SCOPE_NAMES = BUILTIN_NAMES - {"loop"}
 
 
 def _as_date(value: Any) -> date:
@@ -192,7 +195,9 @@ def render_str(text: str, ctx: dict[str, Any]) -> Any:
 
 def evaluate(expr: str, ctx: dict[str, Any]) -> Any:
     """Evaluate a bare expression; `{{ … }}` around it is tolerated. A name or field
-    that is not there is an error, as it is in a rendered string."""
+    that is not there is an error, as it is in a rendered string. A lazy result (`| map`,
+    `| select`, `range`) is a list: a foreach goes over it, a `when` of nothing selected
+    is false — a generator is neither a list nor ever false."""
     match = _SINGLE_EXPR.match(expr)
     if match:
         expr = match.group("expr")
@@ -202,7 +207,7 @@ def evaluate(expr: str, ctx: dict[str, Any]) -> Any:
         if isinstance(value, Undefined):
             value._fail_with_undefined_error()
 
-        return value
+        return jsonable_lazy(value)
 
 
 @contextmanager
@@ -287,7 +292,7 @@ def _as_template(expr: str) -> str:
 
 def jsonable_lazy(value: Any) -> Any:
     """Materialize a lazy Jinja result so it can be reused and serialized."""
-    if isinstance(value, (GeneratorType, map, filter)):
+    if isinstance(value, (GeneratorType, map, filter, range)):
         return list(value)
 
     return value
@@ -319,6 +324,7 @@ def jsonable(value: Any) -> Any:
 
 __all__ = [
     "BUILTIN_NAMES",
+    "SCOPE_NAMES",
     "check_expression",
     "check_syntax",
     "evaluate",
