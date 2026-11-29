@@ -120,7 +120,8 @@ async def deliver(ctx: ToolContext, account: Credential, message: EmailMessage, 
 @tool(
     name="mail.send",
     title="Отправить письмо",
-    card="Отправить письмо {to} с темой «{subject}»",
+    # A reply's subject will be «Re: …»: the card says it answers a letter.
+    card="Отправить письмо {to} с темой «{subject}», в ответ на письмо {in_reply_to}",
     description=(
         "Send an email with attachments from a configured account; in_reply_to (a uid) makes it a reply in that "
         "letter's thread. In a task it saves a draft for the user to send instead, unless the task's setting "

@@ -75,6 +75,7 @@ class Upstream:
         code_hash: str | None = None,
         account_key: str | None = None,
         on_change: Callable[[], None] | None = None,
+        seen: set[str] | None = None,
     ):
 
         self.group     = group
@@ -87,6 +88,9 @@ class Upstream:
         # Whose account's settings this process has in its environment (account_key()).
         self.account_key = account_key
         self.on_change = on_change
+        # The tools (as named in the catalog after the group) the person saw at approval;
+        # None — all (a draft being checked).
+        self.seen = seen
         # A plugin with accounts: a server per account, started at its first call and
         # stopped when no call came for a while (stop_idle).
         self._accounts: dict[str, Upstream] = {}
@@ -200,7 +204,7 @@ class Upstream:
                 asyncio.create_task(child.stop())
 
             env = {**(self.params.env or {}), **account_env(self.manifest.account, credential)}
-            child = Upstream(self.group, self.params.model_copy(update={"env": env}), self.manifest, code_hash=self.code_hash, account_key=key)
+            child = Upstream(self.group, self.params.model_copy(update={"env": env}), self.manifest, code_hash=self.code_hash, account_key=key, seen=self.seen)
             self._accounts[credential.name] = child
 
         # Its call comes next: not idle, whatever stop_idle sees meanwhile.
@@ -398,6 +402,10 @@ class Upstream:
                 continue
 
             name = f"{self.group}.{_local_name(tool.name)}"
+            if self.seen is not None and _local_name(tool.name) not in self.seen:
+                log.warning("upstream %s: tool %s was not seen at approval, left out", self.group, tool.name)
+                continue
+
             if name in found:
                 log.error("upstream %s: tool %s clashes with another one, left out", self.group, tool.name)
                 continue

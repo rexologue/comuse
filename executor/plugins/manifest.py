@@ -89,6 +89,20 @@ class KindField(BaseModel):
     hint: str = ""
     default: str = ""
 
+    @model_validator(mode="after")
+    def _consistent(self) -> "KindField":
+        # `name` and `secret` are what ${account.name} and ${account.secret} mean: a
+        # field so named would be overridden — and a «secret» kept in plain settings.
+        if self.name in ("name", "secret"):
+            raise ValueError(f"поле «{self.name}»: это имя занято (${{account.{self.name}}}); назови поле иначе")
+        if self.type == "choice" and not self.choices:
+            raise ValueError(f"поле «{self.name}»: у выбора (choice) нужны варианты (choices)")
+        if self.type == "choice" and self.default and self.default not in self.choices:
+            raise ValueError(f"поле «{self.name}»: по умолчанию «{self.default}» — не из вариантов {self.choices}")
+        if self.type == "number" and self.default and not self.default.lstrip("+-").isdigit():
+            raise ValueError(f"поле «{self.name}»: по умолчанию «{self.default}» — не целое число")
+        return self
+
 
 class AccountSpec(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -102,6 +116,14 @@ class AccountSpec(BaseModel):
     env: dict[str, str] = Field(default_factory=dict)
     # The server's argument that names an account: filled with the account's name.
     argument: str | None = None
+
+    @field_validator("fields")
+    @classmethod
+    def _unique_fields(cls, value: list[KindField] | None) -> list[KindField] | None:
+        names = [field.name for field in value or []]
+        if twice := sorted({name for name in names if names.count(name) > 1}):
+            raise ValueError(f"поля {twice} объявлены дважды")
+        return value
 
     @field_validator("env")
     @classmethod

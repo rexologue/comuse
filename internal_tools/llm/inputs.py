@@ -30,6 +30,11 @@ def gather_text(value: Any, ctx: ToolContext, limit: int = MAX_INPUT_CHARS) -> s
 def _refuse_paths(value: Any, ctx: ToolContext) -> None:
     """A path, a list of paths or a file listing would reach the model as file names,
     not their text: say so instead of answering about a name."""
+    # A result that carries its text (docs.read's whole output: `text`, and `documents` of
+    # paths beside it) is text, not a listing.
+    if isinstance(value, dict) and isinstance(value.get("text"), str):
+        return
+
     if isinstance(value, str):
         candidates = [value]
     elif isinstance(value, list) and all(isinstance(item, str) for item in value):

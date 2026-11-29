@@ -58,7 +58,7 @@ _ROLES = {"inbox": "во входящие", "archive": "в архив", "junk": 
     name="mail.mark",
     title="Пометить письма",
     card=(
-        "Пометить письма {uids} в «{account}»: прочитано — {seen}, важное — {flagged}, отвечено — {answered}, "
+        "Пометить письма {uids} в «{account}», папка «{folder}»: прочитано — {seen}, важное — {flagged}, отвечено — {answered}, "
         "метки {add_labels}, снять метки {remove_labels}, переложить в «{move_to}», переложить в особую папку {move_to_role}"
     ),
     description=(

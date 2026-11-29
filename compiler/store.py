@@ -217,7 +217,9 @@ def approve(task_id: str, version_id: str, catalog: dict[str, dict[str, Any]]) -
     return task
 
 
-def reject(task_id: str, version_id: str) -> TaskVersion:
+def reject(task_id: str, version_id: str, *, chain: bool = False) -> TaskVersion:
+    """`chain`: the edits it was built on go too, back to what runs (or to nothing, for a
+    task never approved) — not one reject per edit, each bringing an older one back."""
     with session() as db:
         version = db.get(TaskVersion, version_id)
 
@@ -231,6 +233,9 @@ def reject(task_id: str, version_id: str) -> TaskVersion:
 
         # An edit of a draft: rejecting the edit gives the draft back, as it was before it.
         parent = db.get(TaskVersion, version.parent_version_id) if version.parent_version_id else None
+        while chain and parent is not None and parent.status == "superseded":
+            parent.status = "rejected"
+            parent = db.get(TaskVersion, parent.parent_version_id) if parent.parent_version_id else None
         if parent is not None and parent.status == "superseded":
             parent.status = "draft"
 

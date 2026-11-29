@@ -47,7 +47,7 @@ class Output(ToolOutput):
 @tool(
     name="mail.read",
     title="Прочитать письмо",
-    card="Прочитать письмо {uid} из «{account}»",
+    card="Прочитать письмо {uid} из «{account}», папка «{folder}»",
     description=(
         "Read one email: text body (a window of max_chars from offset; truncated=true means there is more), "
         "thread headers and attachments (saved to data:outputs, paths returned)."

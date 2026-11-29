@@ -142,6 +142,9 @@ def diff_specs(
 
     if old.trigger != new.trigger:
         changes.append({"kind": "trigger", "before": describe_trigger(old.trigger), "after": describe_trigger(new.trigger)})
+        # The chat explains a task by its description: one that still says the old schedule misleads.
+        if old.description and old.description == new.description:
+            changes.append({"kind": "settings", "text": f"! описание осталось прежним — проверьте, что оно говорит о новом расписании: «{new.description}»"})
 
     if old.title != new.title:
         changes.append({"kind": "title", "before": old.title, "after": new.title})

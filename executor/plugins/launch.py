@@ -95,7 +95,11 @@ def upstream_of(storage: StorageSettings, row: Plugin, first_account: FirstAccou
         credential = first_account(manifest.account.kind) if first_account else None
         params = params.model_copy(update={"env": {**params.env, **account_env(manifest.account, credential)}})
 
-    return Upstream(row.name, params, manifest, code_hash=row.hash, account_key=account_key(manifest, credential))
+    # The approved code offers what the person saw when they approved it, nothing more: a
+    # server that lists another tool once it has an account does not slip it in.
+    seen = {tool["name"].split(".", 1)[-1] for tool in row.tools} if row.status == "current" and row.tools is not None else None
+
+    return Upstream(row.name, params, manifest, code_hash=row.hash, account_key=account_key(manifest, credential), seen=seen)
 
 
 def first_account(load: Callable[[str], Credential]) -> FirstAccount:

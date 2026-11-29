@@ -80,6 +80,9 @@ async def delete_draft(name: str, request: Request):
 
 @router.post("/plugins/{name}/draft/check", summary="Run the draft's server once to see its tools (asked by the person)")
 async def check_draft(name: str, request: Request):
+    if store.row(name, "draft") is None and store.row(name, "current") is None:
+        raise ApiError(status_code=404, message=f"Плагина «{name}» нет")
+
     try:
         return await run_check(request.app.state.settings.storage, name, request.app.state.plugins.first_account)
 

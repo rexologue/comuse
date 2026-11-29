@@ -167,3 +167,18 @@ def test_a_form_names_the_mail_providers_and_asks_them_only_for_the_address():
     assert kind.preset_titles["gmail"] == "Почта Gmail" and set(kind.preset_titles) == set(kind.presets)
     assert asked == ["email", "allowed_recipients"]
     assert all(key in {f.name for f in kind.fields if f.by_preset} for preset in kind.presets.values() for key in preset)
+
+
+def test_a_form_stores_numbers_as_numbers_and_text_as_text_and_spaces_as_nothing():
+    """«5» was kept as a string, «-3» refused while -3 passed, 5 in a text field kept as a
+    number, and «   » filled a required field."""
+    from common.tools.accounts import AccountField, AccountKind
+
+    kind = AccountKind("k", "K", fields=(AccountField("host", "Сервер", required=True), AccountField("port", "Порт", type="number")))
+
+    assert kind.settle({"host": 5, "port": "5"}) == {"host": "5", "port": 5}
+    assert kind.settle({"host": " h ", "port": "-3"}) == {"host": "h", "port": -3}
+    with pytest.raises(ValueError, match="не хватает"):
+        kind.settle({"host": "   "})
+    with pytest.raises(ValueError, match="целое"):
+        kind.settle({"host": "h", "port": "²"})

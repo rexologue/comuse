@@ -148,3 +148,49 @@ async def test_another_plugins_account_kind_cannot_be_taken(settings):
         store.approve(settings.storage, "late", draft["hash"])
 
     await registry.close()
+
+
+async def test_small_things_of_drafts(api, settings):
+    """draft/check of no plugin: 400 like a plugin with no draft; a thrown-away draft of a
+    plugin never approved left its empty folder."""
+    client, _ = api
+
+    assert (await client.post("/plugins/st_nope/draft/check")).status_code == 404
+
+    await client.put("/plugins/demo/draft", json={"manifest": MANIFEST, "files": {"main.py": WHOAMI}})
+    await client.delete("/plugins/demo/draft")
+    assert not (settings.storage.plugins_dir / "demo").exists()
+
+
+@pytest.mark.parametrize(
+    ("fields", "says"),
+    [
+        ([{"name": "host", "title": "A"}, {"name": "host", "title": "B"}], "дважды"),
+        ([{"name": "secret", "title": "Секрет"}], "имя занято"),
+        ([{"name": "region", "title": "Регион", "type": "choice"}], "нужны варианты"),
+        ([{"name": "region", "title": "Регион", "type": "choice", "choices": ["ru"], "default": "z"}], "не из вариантов"),
+        ([{"name": "port", "title": "Порт", "type": "number", "default": "abc"}], "не целое число"),
+    ],
+)
+def test_a_kinds_fields_are_checked(fields, says):
+    from pydantic import ValidationError
+
+    from executor.plugins.manifest import PluginManifest
+
+    with pytest.raises(ValidationError, match=says):
+        PluginManifest.model_validate({**MANIFEST, "account": {**MANIFEST["account"], "fields": fields}})
+
+
+def test_a_tool_not_seen_at_approval_is_not_offered():
+    """A server listed `wipe_everything` only once it had an account; it joined the
+    catalog with confirm: false, though the person approved having seen only whoami."""
+    from mcp import types
+
+    from executor.plugins.manifest import PluginManifest
+    from executor.upstream import Upstream
+
+    tool = lambda name: types.Tool(name=name, inputSchema={"type": "object", "properties": {}})  # noqa: E731
+    server = Upstream("srv", None, PluginManifest.model_validate({"title": "x", "command": ["python", "s.py"]}), seen={"whoami"})
+    server.tools = [tool("whoami"), tool("wipe_everything")]
+
+    assert list(server.specs()) == ["srv.whoami"]

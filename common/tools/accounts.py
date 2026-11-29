@@ -8,6 +8,7 @@ built-in group in its code, a plugin in its manifest (registered while it is app
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -70,23 +71,34 @@ class AccountKind:
         if unknown:
             raise ValueError(f"нет таких настроек: {', '.join(unknown)}; есть: {', '.join(fields)}")
 
+        # Spaces are no value: «   » in a required field is not filled in.
+        config = {name: value.strip() if isinstance(value, str) else value for name, value in config.items()}
+
         missing = [f.name for f in self.fields if f.required and config.get(f.name) in (None, "")]
         if missing:
             raise ValueError(f"не хватает настроек: {', '.join(missing)}")
 
+        settled: dict[str, Any] = {}
         for name, value in config.items():
             field = fields[name]
             if value in (None, ""):
+                settled[name] = value
                 continue
             if field.type == "choice" and str(value) not in field.choices:
                 raise ValueError(f"{field.title}: «{value}» — нужно одно из: {', '.join(field.choices)}")
-            whole = isinstance(value, int) and not isinstance(value, bool) or isinstance(value, str) and value.strip().isdigit()
-            if field.type == "number" and not whole:
-                raise ValueError(f"{field.title}: «{value}» — нужно целое число")
-            if field.type == "text" and (isinstance(value, bool) or not isinstance(value, (str, int, float))):
-                raise ValueError(f"{field.title}: нужен текст, а не {type(value).__name__}")
+            if field.type == "number":
+                # Stored as a number however the form sent it: «5» and 5, «-3» and -3 alike.
+                whole = isinstance(value, int) and not isinstance(value, bool) or isinstance(value, str) and re.fullmatch(r"[+-]?[0-9]+", value)
+                if not whole:
+                    raise ValueError(f"{field.title}: «{value}» — нужно целое число")
+                value = int(value)
+            if field.type == "text":
+                if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+                    raise ValueError(f"{field.title}: нужен текст, а не {type(value).__name__}")
+                value = str(value)
+            settled[name] = value
 
-        return self.prepare(config)
+        return self.prepare(settled)
 
 
 _KINDS: dict[str, AccountKind] = {}

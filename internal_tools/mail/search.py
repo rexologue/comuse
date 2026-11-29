@@ -59,8 +59,8 @@ class Output(ToolOutput):
     name="mail.search",
     title="Найти письма",
     card=(
-        "Найти письма в «{account}»: отправитель «{sender}», только от {sender_in}, тема «{subject}», с {since}, "
-        "до {before}, с метками {labeled}, без меток {not_labeled}"
+        "Найти письма в «{account}», папка «{folder}»: отправитель «{sender}», только от {sender_in}, тема «{subject}», "
+        "с {since}, до {before}, с метками {labeled}, без меток {not_labeled}, важные — {flagged}, отвеченные — {answered}"
     ),
     description=(
         "Search an IMAP mailbox; newest first. Returns uid, sender, sender_email (bare address for replies), to, subject, "

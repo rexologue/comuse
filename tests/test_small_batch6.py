@@ -75,7 +75,7 @@ def test_a_card_leaves_out_what_is_not_given_and_shows_defaults():
     manifests = {name: spec.manifest() for name, spec in discover().items()}
     mark, forward = manifests["mail.mark"], manifests["mail.forward"]
 
-    assert _format_card(mark["card"], {"account": "Test", "uids": [3]}, fallback="x", schema=mark["input_schema"]) == "Пометить письма 3 в «Test»"
+    assert _format_card(mark["card"], {"account": "Test", "uids": [3]}, fallback="x", schema=mark["input_schema"]) == "Пометить письма 3 в «Test», папка «INBOX»"
     assert _format_card(forward["card"], {"uid": 7, "to": ["a@b.ru"]}, fallback="x", schema=forward["input_schema"]) == "Переслать письмо 7 адресатам a@b.ru, из папки «INBOX»"
 
 

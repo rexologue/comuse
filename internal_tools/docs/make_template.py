@@ -176,7 +176,7 @@ def _check(document, fields: list[TemplateField], tables: list[TemplateTable]) -
             if not _NAME_RE.match(column):
                 problems.append(f"T{spec.table}: ключ колонки «{column}» — латиницей snake_case")
 
-    texts = [_as_read(p.text) for p in _text_paragraphs(document, tables)]
+    texts = [_as_read("".join(run.text for run in _runs(p))) for p in _text_paragraphs(document, tables)]
     for field in fields:
         name_ok(field.name, "Поле")
         example = field.example.strip()
@@ -213,7 +213,8 @@ def _text_paragraphs(document, tables: list[TemplateTable]) -> list:
 
         for row in rows:
             for cell in row.cells:
-                paragraphs.extend(cell.paragraphs)
+                # A table inside the cell is the cell's text to docs.read: its paragraphs too.
+                paragraphs.extend(Paragraph(p, cell) for p in cell._tc.iter("{*}p"))
 
     # Not a linked one: reading that would give the section a header of its own.
     for section in document.sections:
@@ -248,6 +249,26 @@ class _Field:
     @property
     def text(self) -> str:
         return "".join(run.text for run in self.runs)
+
+
+def _runs(paragraph) -> list:
+    """The paragraph's runs, and those of a tracked insertion (w:ins) in their place: its
+    text is the document's to docs.read."""
+    from docx.text.run import Run
+
+    element = getattr(paragraph, "_p", None)
+    if element is None:
+        return paragraph.runs
+
+    out = []
+    for child in element.iterchildren():
+        tag = child.tag.rsplit("}", 1)[-1] if isinstance(child.tag, str) else ""
+        if tag == "r":
+            out.append(Run(child, paragraph))
+        elif tag == "ins":
+            out += [Run(r, paragraph) for r in child.iterchildren("{*}r")]
+
+    return out
 
 
 def _as_read(text: str) -> str:
@@ -352,7 +373,7 @@ def _replace_in_runs(paragraph, example: str, placeholder: str) -> bool:
     """Replace `example` where it stands, even split across runs: the placeholder takes
     the first of them, the rest of the paragraph keeps its runs and their formatting.
     Text of links and fields (not runs of the paragraph) is left alone."""
-    runs = paragraph.runs
+    runs = _runs(paragraph)
     # A tab or a line break reads as a space, as docs.read shows it: «Слово1 Слово2» is
     # found across a tab. One character each way, so the places stay the same.
     joined = _as_read("".join(run.text for run in runs))

@@ -80,8 +80,8 @@ async def approve(task_id: str, version_id: str, request: Request):
 
 
 @router.post("/tasks/{task_id}/versions/{version_id}/reject", summary="Reject a draft version")
-async def reject(task_id: str, version_id: str):
-    version = store.reject(task_id, version_id)
+async def reject(task_id: str, version_id: str, chain: bool = False):
+    version = store.reject(task_id, version_id, chain=chain)
 
     return {"task_id": task_id, "version_id": version.id, "status": version.status}
 

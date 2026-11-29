@@ -207,6 +207,10 @@ def drop_draft(storage: StorageSettings, name: str) -> None:
         db.delete(draft)
         db.commit()
 
+        # A plugin that was only a draft: nothing of it is left, its folder neither.
+        if _row(db, name, "current") is None:
+            shutil.rmtree(storage.plugins_dir / name, ignore_errors=True)
+
 
 def approve(storage: StorageSettings, name: str, seen_hash: str) -> dict[str, Any]:
     """The draft the person read (`seen_hash`) becomes the approved code. Tasks that call

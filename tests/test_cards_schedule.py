@@ -63,7 +63,7 @@ def test_a_card_says_yes_and_no_not_true_and_false():
     mark = discover()["mail.mark"].manifest()
 
     assert _format_card(mark["card"], {"account": "Test", "uids": [3], "seen": True, "flagged": False}, fallback="x", schema=mark["input_schema"]) == (
-        "Пометить письма 3 в «Test»: прочитано — да, важное — нет"
+        "Пометить письма 3 в «Test», папка «INBOX»: прочитано — да, важное — нет"
     )
 
 
@@ -76,3 +76,16 @@ def test_the_nth_weekday_of_a_month_in_words(expr, text):
     from common.cron import describe_schedule
 
     assert describe_schedule("cron", expr) == text
+
+
+def test_mail_cards_name_the_folder_and_a_reply():
+    """Searches in INBOX, Sent and Drafts all read the same; a reply read as a new letter."""
+    from common.tools import discover
+    from compiler.cards import _format_card
+
+    tools = {name: spec.manifest() for name, spec in discover().items()}
+    card = lambda tool, args: _format_card(tools[tool]["card"], args, fallback=tool, schema=tools[tool]["input_schema"])  # noqa: E731
+
+    assert card("mail.search", {"account": "w", "folder": "Spam", "flagged": True}) == "Найти письма в «w», папка «Spam», важные — да"
+    assert card("mail.send", {"account": "w", "to": ["a@company.local"], "subject": "Счёт", "in_reply_to": 7}).endswith("в ответ на письмо 7")
+    assert card("mail.read", {"account": "w", "uid": 5, "folder": "Sent"}) == "Прочитать письмо 5 из «w», папка «Sent»"

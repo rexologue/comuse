@@ -96,3 +96,16 @@ def test_extract_takes_no_empty_value_for_a_required_field():
 
     assert _empty_required({"inn": "", "client": {"name": " "}}, schema) == ["inn", "client.name"]
     assert _empty_required({"inn": "7701", "client": {"name": "Ромашка"}}, schema) == []
+
+
+async def test_a_whole_docs_read_result_is_text_to_a_model_step(settings, env):
+    """`{{ doc.output }}` was refused as «путь к файлу» for the paths in its `documents`."""
+    from common.tools import ToolContext
+    from executor.paths import WorkspacePaths
+    from internal_tools.llm.inputs import gather_text
+
+    (env / "workspace" / "a.txt").write_text("Счёт № 5")
+    ctx = ToolContext(mode="chat", settings=settings, paths=WorkspacePaths(env / "workspace", settings.storage.data_dir))
+    read = {"text": "Счёт № 5", "documents": [{"path": "a.txt", "truncated": False, "text_length": 8}]}
+
+    assert "Счёт № 5" in gather_text(read, ctx)

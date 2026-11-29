@@ -55,6 +55,15 @@ export function DraftActions({ taskId, versionId }: { taskId: string; versionId:
         <Button size="sm" variant="ghost" onClick={() => act("reject", () => api(`/tasks/${taskId}/versions/${versionId}/reject`, { method: "POST" }))} disabled={busy !== null}>
           <X /> Отклонить
         </Button>
+        {/* Rejecting one edit brings back the draft it was built on; this drops them all. */}
+        <Button
+          size="sm"
+          variant="ghost"
+          onClick={() => act("reject-all", () => api(`/tasks/${taskId}/versions/${versionId}/reject?chain=true`, { method: "POST" }))}
+          disabled={busy !== null}
+        >
+          <X /> Отклонить все правки
+        </Button>
       </div>
       {error && <p className="text-sm text-destructive">{error}</p>}
     </div>

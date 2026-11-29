@@ -11,7 +11,7 @@ from common.tools import ToolError
 from common.utils import decode_text
 
 
-TEXT_SUFFIXES = {".txt", ".md", ".csv", ".json", ".log", ".xml", ".html", ".htm"}
+TEXT_SUFFIXES = {".txt", ".md", ".csv", ".tsv", ".json", ".log", ".xml", ".html", ".htm"}
 MAX_SHEET_ROWS = 500
 
 
@@ -108,7 +108,7 @@ def _blocks(parent, table_title) -> list[str]:
 
         elif tag == "tbl":
             rows = [
-                [" ".join(t for t in (_paragraph_text(p).strip() for p in cell.iter() if _tag(p) == "p") if t) for cell in row if _tag(cell) == "tc"]
+                _row_cells(row)
                 # Its own rows: a table inside a cell is that cell's text, not rows of this one.
                 for row in block.iterchildren()
                 if _tag(row) == "tr"
@@ -122,6 +122,23 @@ def _blocks(parent, table_title) -> list[str]:
                     parts += _blocks(content, lambda: "Таблица")
 
     return parts
+
+
+def _row_cells(row) -> list[str]:
+    """A row's cells as text; a cell merged across columns (gridSpan) takes its columns,
+    the ones after it empty, so the row's cells stay under their header."""
+    cells: list[str] = []
+
+    for cell in row:
+        if _tag(cell) != "tc":
+            continue
+
+        cells.append(" ".join(t for t in (_paragraph_text(p).strip() for p in cell.iter() if _tag(p) == "p") if t))
+        span = next((node for node in cell.iter() if _tag(node) == "gridSpan"), None)
+        width = int(next((v for k, v in span.attrib.items() if k.endswith("}val")), 1)) if span is not None else 1
+        cells += [""] * (width - 1)
+
+    return cells
 
 
 def _paragraph_text(paragraph) -> str:

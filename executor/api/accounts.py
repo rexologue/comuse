@@ -75,6 +75,9 @@ async def create_account(body: AccountCreate, request: Request):
     if body.secret is None and was != kind.name:
         raise ApiError(status_code=400, message=f"Аккаунт `{body.name}` был вида `{was}`: для вида `{kind.name}` передайте его пароль (secret)")
 
+    if body.secret is not None and not body.secret.strip():
+        raise ApiError(status_code=400, message=f"{kind.secret_title}: одни пробелы — это не пароль")
+
     if body.secret is not None:
         secrets.set(secret_ref, body.secret)
 

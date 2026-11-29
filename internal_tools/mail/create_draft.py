@@ -11,7 +11,7 @@ from internal_tools.mail.send import Input, Output, compose
 @tool(
     name="mail.create_draft",
     title="Создать черновик письма",
-    card="Черновик письма {to} с темой «{subject}»",
+    card="Черновик письма {to} с темой «{subject}», в ответ на письмо {in_reply_to}",
     description="Save an email into the account's Drafts folder without sending it; in_reply_to (a uid) makes it a reply in that letter's thread.",
     secrets=("account",),
     check=recipients_check,

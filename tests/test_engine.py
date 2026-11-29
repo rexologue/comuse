@@ -119,6 +119,11 @@ async def test_each_step_carries_its_own_settings(settings):
     assert by_tool["fs.move"] == {"overwrite": True, "keep": 1}
     assert by_tool["fs.list"] == {}
 
+    # The run's log says what each step ran on (send at once or to drafts could not be
+    # told from it).
+    moved = [e for e in run_log("run_1") if e["kind"] == "step" and e.get("tool") == "fs.move"]
+    assert moved and all(e["tool_settings"] == {"overwrite": True, "keep": 1} for e in moved)
+
 
 CHECK = {
     "title": "Заявки",

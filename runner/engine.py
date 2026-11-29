@@ -616,6 +616,8 @@ class _Walk:
             "input": inputs,
             "output": _clip(output),
             "error": error,
+            # What the user set for this step (send at once or to drafts): the run says it ran so.
+            "tool_settings": resolve(self.task_settings, step.tool, step.id) if step.tool else None,
             **(extra or {}),
         }
         self.journal.add("step", {k: v for k, v in data.items() if v not in (None, [], {}) or k in ("status", "output")}, step_key=key)

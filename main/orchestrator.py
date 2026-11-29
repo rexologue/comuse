@@ -63,8 +63,9 @@ class Orchestrator:
         return result
 
 
-    async def reject_version(self, task_id: str, version_id: str) -> dict[str, Any]:
-        result = await self.registry.client("compiler").post(f"/tasks/{task_id}/versions/{version_id}/reject")
+    async def reject_version(self, task_id: str, version_id: str, *, chain: bool = False) -> dict[str, Any]:
+        query = "?chain=true" if chain else ""
+        result = await self.registry.client("compiler").post(f"/tasks/{task_id}/versions/{version_id}/reject{query}")
 
         self.bus.publish("task.rejected", {"task_id": task_id, "version_id": version_id})
 

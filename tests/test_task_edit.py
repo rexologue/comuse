@@ -8,6 +8,8 @@ from common.errors import ApiError
 from common.schemas.task import TaskSpec
 from common.tools import discover
 from common.tools.definition import snapshot
+from common.storage.db import session
+from common.storage.models import TaskVersion
 from compiler import store
 from compiler.compile import Compiler
 
@@ -373,3 +375,28 @@ async def test_an_archived_task_closes_its_drafts_and_takes_no_edits(settings):
 
     with pytest.raises(ApiError, match="в архиве"):
         await _compiler(settings).edit(task_id, spec=None, ops=[{"op": "replace", "path": "/title", "value": "Другое"}], summary=None)
+
+
+async def test_a_chain_of_edits_is_rejected_at_once(settings):
+    """22 rejects to clear the edits: each brought back an older draft."""
+    task_id = _task()
+    store.approve(task_id, store.base_version(task_id).id, CATALOG)
+    compiler = _compiler(settings)
+
+    for day in ("FRI", "TUE", "WED"):
+        last = await compiler.edit(task_id, spec=None, ops=[{"op": "replace", "path": "/trigger/expr", "value": f"0 9 * * {day}"}], summary=None)
+
+    store.reject(task_id, last["version_id"], chain=True)
+
+    assert store.base_version(task_id).id == store.active_version(task_id).id
+    with session() as db:
+        assert db.query(TaskVersion).filter_by(task_id=task_id, status="draft").count() == 0
+
+
+async def test_a_hand_edit_of_the_schedule_says_the_description_stayed(settings):
+    spec = TaskSpec.model_validate({**SPEC, "description": "По понедельникам в 9:00 собирает файлы"})
+    version = store.create_task(spec, session_id="ses_1", cards=[], summary="", settings={}, tools=snapshot(spec.tools(), CATALOG))
+
+    result = await _compiler(settings).edit(version.task_id, spec=None, ops=[{"op": "replace", "path": "/trigger/expr", "value": "0 9 * * FRI"}], summary=None)
+
+    assert any(line.startswith("! описание осталось прежним") for line in result["diff"])

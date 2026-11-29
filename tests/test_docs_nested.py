@@ -119,3 +119,44 @@ def test_a_pattern_row_with_merged_cells_is_not_made_a_loop(tmp_path):
 
     with pytest.raises(ToolError, match="объединённые ячейки"):
         _make(tmp_path / "merged.docx", tmp_path / "t.docx", [], [TemplateTable(name="rows", table=1, header_rows=1, columns=["client", "amount", "vat"])])
+
+
+def test_text_in_a_nested_table_or_a_tracked_insertion_can_be_a_field(tmp_path):
+    """docs.read showed «вн_1» and an inserted «Сидорова»; make_template said they were
+    not in the text — and its own refusal for nested tables advised making them fields."""
+    from docx.oxml import parse_xml
+
+    from internal_tools.docs.make_template import TemplateField, _make
+
+    path = _nested(tmp_path / "nested.docx")
+    from docx import Document
+
+    document = Document(str(path))
+    w = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+    line = document.add_paragraph("Ответственный: ")
+    line._p.append(parse_xml(f'<w:ins {w} w:id="1" w:author="x"><w:r><w:t>Сидорова</w:t></w:r></w:ins>'))
+    document.save(str(path))
+
+    result = _make(path, tmp_path / "t.docx", [TemplateField(name="code", description="", example="вн_1"), TemplateField(name="who", description="", example="Сидорова")], [])
+
+    assert result["example_context"] == {"code": "вн_1", "who": "Сидорова"}
+
+
+def test_a_merged_cell_keeps_the_row_under_its_header_and_tsv_is_read(tmp_path):
+    from docx import Document
+
+    from internal_tools.docs.reader import read_document
+
+    document = Document()
+    table = document.add_table(rows=2, cols=3)
+    for cell, text in zip(table.rows[0].cells, ("Клиент", "Сумма", "НДС")):
+        cell.text = text
+    table.rows[1].cells[0].text = "Альфа"
+    table.rows[1].cells[1].merge(table.rows[1].cells[2]).text = "100"
+    document.save(str(tmp_path / "m.docx"))
+
+    rows = [line for line in read_document(tmp_path / "m.docx").splitlines() if line.startswith("| Альфа")]
+    assert rows == ["| Альфа | 100 |  |"]
+
+    (tmp_path / "t.tsv").write_text("a\tb\n1\t2\n", encoding="utf-8")
+    assert "1\t2" in read_document(tmp_path / "t.tsv")

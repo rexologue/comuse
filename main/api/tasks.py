@@ -70,8 +70,8 @@ async def approve(task_id: str, version_id: str, request: Request):
 
 
 @router.post("/tasks/{task_id}/versions/{version_id}/reject", summary="Reject a draft version")
-async def reject(task_id: str, version_id: str, request: Request):
-    return await request.app.state.orchestrator.reject_version(task_id, version_id)
+async def reject(task_id: str, version_id: str, request: Request, chain: bool = False):
+    return await request.app.state.orchestrator.reject_version(task_id, version_id, chain=chain)
 
 
 @router.api_route("/tasks/{task_id}/settings", methods=["GET", "PATCH"], summary="Task settings: GET default / whole task / per step, PATCH {changes: [{tool, field, value, step?}]}")
