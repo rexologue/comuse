@@ -168,27 +168,6 @@ def base_version(task_id: str) -> TaskVersion:
     return version
 
 
-def settings_chain(task_id: str, final: TaskSpec, parent_id: str | None) -> list[TaskSpec]:
-    """The versions a version's step settings are worked out along (task_settings.carried):
-    the active one and it; for a task never approved, every draft it was made from."""
-    task = get_task(task_id)
-
-    with session() as db:
-        if task.current_version_id:
-            active = db.get(TaskVersion, task.current_version_id)
-            return [TaskSpec.model_validate(active.spec), final]
-
-        chain: list[TaskSpec] = []
-        while parent_id:
-            version = db.get(TaskVersion, parent_id)
-            if version is None:
-                break
-            chain.insert(0, TaskSpec.model_validate(version.spec))
-            parent_id = version.parent_version_id
-
-    return [*chain, final]
-
-
 def approve(task_id: str, version_id: str, catalog: dict[str, dict[str, Any]]) -> Task:
     with session() as db:
         task = db.get(Task, task_id)
@@ -204,9 +183,6 @@ def approve(task_id: str, version_id: str, catalog: dict[str, dict[str, Any]]) -
             raise ApiError(status_code=409, message="Задача в архиве: её версии не одобряются")
 
         spec = TaskSpec.model_validate(version.spec)
-        # Worked out now, from what the settings refer to: a rename carries a step's own
-        # value only if its arguments are still the same.
-        renamed = task_settings.carried(settings_chain(task_id, spec, version.parent_version_id))
 
         # The user approves the tools the draft shows: one changed since is another task.
         stale = changed(version.tools, TaskSpec.model_validate(version.spec).tools(), catalog)
@@ -227,9 +203,10 @@ def approve(task_id: str, version_id: str, catalog: dict[str, dict[str, Any]]) -
         version.approved_at = utcnow()
 
         task.current_version_id = version.id
-        # The new version may use other tools: settings follow, the user's values stay, a
-        # renamed step's with it.
-        task.settings = task_settings.sync(task.settings or {}, spec, catalog, renamed)
+        # A step's own value holds while the step is the same (task_settings): those of
+        # steps neither this version nor a draft still waiting has go.
+        waiting = db.query(TaskVersion).filter(TaskVersion.task_id == task_id, TaskVersion.status == "draft", TaskVersion.id != version.id).all()
+        task.settings = task_settings.keep(task.settings or {}, [spec, *(TaskSpec.model_validate(v.spec) for v in waiting)])
         task.title = version.spec.get("title", task.title)
         task.description = version.spec.get("description", task.description)
         if task.status in ("draft", "archived"):
@@ -269,12 +246,10 @@ def reject(task_id: str, version_id: str, *, chain: bool = False) -> TaskVersion
         if task is not None and task.current_version_id is None and not waiting:
             task.status = "archived"
 
-        # Values set for steps only the rejected drafts had go with them: a later step of
-        # that name must not find one waiting.
+        # Values set for steps only the rejected drafts had go with them.
         if task is not None and task.settings:
             kept = [db.get(TaskVersion, task.current_version_id)] if task.current_version_id else []
-            ids = {step.id for v in [*kept, *waiting] if v is not None for step in TaskSpec.model_validate(v.spec).all_steps()}
-            task.settings = task_settings.keep_steps(task.settings, ids)
+            task.settings = task_settings.keep(task.settings, [TaskSpec.model_validate(v.spec) for v in [*kept, *waiting] if v is not None])
 
         db.commit()
 

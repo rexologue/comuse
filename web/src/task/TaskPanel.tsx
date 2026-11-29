@@ -17,7 +17,7 @@ import { cn } from "@/lib/utils";
 import { Cards } from "@/task/Cards";
 import { DraftActions } from "@/task/DraftActions";
 import { RUN_STATUS, RUN_TRIGGER, TASK_STATUS, VERSION_STATUS } from "@/task/labels";
-import { StepSettings, TaskSettings } from "@/task/TaskSettings";
+import { StepSettings } from "@/task/TaskSettings";
 
 export function TaskPanel({ taskId }: { taskId: string }) {
   const task = useTask(taskId);
@@ -36,9 +36,6 @@ export function TaskPanel({ taskId }: { taskId: string }) {
   return (
     <div className="flex flex-col divide-y">
       <Header task={task.data} version={version} />
-      <Block title="Настройки задачи">
-        <TaskSettings taskId={taskId} />
-      </Block>
       <Scenario task={task.data} version={version} />
       <Versions task={task.data} />
       <Runs taskId={taskId} />
@@ -154,7 +151,7 @@ function Scenario({ task, version }: { task: TaskDetail; version: Version | null
   return (
     <Block title={task.current_version ? "Шаги" : "Шаги черновика"}>
       {version ? (
-        <Cards cards={version.cards} detail={(card) => <StepSettings taskId={task.id} step={card.id} />} />
+        <Cards cards={version.cards} detail={(card) => <StepSettings taskId={task.id} versionId={version.id} step={card.id} />} />
       ) : (
         <p className="text-sm text-muted-foreground">Загрузка…</p>
       )}

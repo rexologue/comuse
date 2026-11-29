@@ -526,8 +526,8 @@ class _Walk:
             "mode": "run",
             "run_id": self.run.id,
             "step_key": key,
-            # The step's own values, else the task's; the executor fills in the defaults.
-            "tool_settings": resolve(self.task_settings, step.tool, step.id),
+            # The step's own values while it is the step they were set for; the executor fills in the defaults.
+            "tool_settings": resolve(self.task_settings, self.spec, step),
             "dry_run": self.run.dry_run,
         }
 
@@ -617,7 +617,7 @@ class _Walk:
             "output": _clip(output),
             "error": error,
             # What the user set for this step (send at once or to drafts): the run says it ran so.
-            "tool_settings": resolve(self.task_settings, step.tool, step.id) if step.tool else None,
+            "tool_settings": resolve(self.task_settings, self.spec, step) or None,
             **(extra or {}),
         }
         self.journal.add("step", {k: v for k, v in data.items() if v not in (None, [], {}) or k in ("status", "output")}, step_key=key)

@@ -55,7 +55,7 @@ export function VersionView({ taskId, versionId }: { taskId: string; versionId: 
       <section className="flex flex-col gap-2">
         <h3 className="text-xs font-medium tracking-wide text-muted-foreground uppercase">Сценарий</h3>
         {/* A draft's steps take their own settings before it is approved (a new letter: drafts or send at once). */}
-        <Cards cards={v.cards} detail={v.status === "draft" ? (card) => <StepSettings taskId={taskId} step={card.id} /> : undefined} />
+        <Cards cards={v.cards} detail={v.status === "draft" ? (card) => <StepSettings taskId={taskId} versionId={v.id} step={card.id} /> : undefined} />
       </section>
     </div>
   );

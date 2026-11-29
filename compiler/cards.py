@@ -102,7 +102,7 @@ def diff_specs(
     new_cards = {c["id"]: c for c in _flatten(build_cards(new, catalog))}
     old_steps = {step.id: step for step in old.all_steps()}
     new_steps = {step.id: step for step in new.all_steps()}
-    # A renamed step is the same step: its settings go with it (task_settings.sync).
+    # A renamed step is shown as renamed (its settings do not go with it: task_settings).
     renamed = renames(old, new)
     was = {step_id: renamed.get(step_id, step_id) for step_id in new_steps}
 
@@ -152,8 +152,8 @@ def diff_specs(
     for item in tools:
         changes.append({"kind": "tool", "tool": item["tool"], "fields": item["fields"]})
 
-    # What the new version does to the steps' settings (task_settings.notes): an own value
-    # left behind, a new step that will send at once.
+    # What the new version does to the steps' settings (task_settings.notes): own values
+    # of steps that changed, which go.
     for text in notes:
         changes.append({"kind": "settings", "text": text})
 
@@ -323,7 +323,7 @@ def _line(change: dict[str, Any]) -> str:
         return f"~ изменилась команда `{change['tool']}`: {', '.join(change['fields'])}"
 
     if kind == "renamed":
-        return f"~ шаг «{change['card']}» переименован: {change['before']} → {change['after']} (его настройки остаются)"
+        return f"~ шаг «{change['card']}» переименован: {change['before']} → {change['after']}"
 
     if kind == "settings":
         return change["text"]

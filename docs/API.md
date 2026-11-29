@@ -78,8 +78,8 @@
 | `POST /tasks/{id}/versions/{v}/approve` | Сделать версию активной |
 | `POST /tasks/{id}/versions/{v}/reject` | Отклонить черновик; `?chain=true` — и все правки, на которых он построен, до активной версии (а у задачи, которую ни разу не одобряли, — все её черновики) |
 | `POST /tasks/{id}/pause`, `/resume`, `/archive` | Приостановить, возобновить, убрать в архив |
-| `GET /tasks/{id}/settings` | Настройки команд задачи: по умолчанию, для всей задачи, для каждого шага |
-| `PATCH /tasks/{id}/settings` | `{changes: [{tool, field, value, step?}]}` — без `step` для всей задачи, со `step` для шага; `value: null` — снять изменение |
+| `GET /tasks/{id}/settings` | Настройки шагов задачи: значение по умолчанию и своё значение каждого шага |
+| `PATCH /tasks/{id}/settings` | `{changes: [{step, field, value, version_id?}]}` — значение шагу; `value: null` — снять |
 | `PUT /tasks/{id}/settings` | Изменить значения настроек |
 
 **Сборка.** `POST /compiler/compile {session_id, title?, hint?}` →
@@ -112,23 +112,22 @@
 409). `pause`, `resume`, `archive` → `{task_id, status}`; недопустимый переход — 409.
 
 **Настройки.** `GET` → `{task_id, settings, lines}` (`lines` — то же словами, для чата):
-по команде с настройками
-`{group, tool, tool_title, fields}`, у поля — `name`, `title`, `description`, схема,
-`default`, `all` (значение для всей задачи, `null` — не меняли) и `steps`: каждый шаг с
-этой командой — `{step, card, value, effective}`, где `effective` — с чем шаг работает.
-`PATCH` принимает список изменений и отвечает тем же видом:
+по каждому шагу с настройками (в активной версии и в черновике, который ждёт)
+`{step, version_id, tool, tool_title, card, fields}`, у поля — `name`, `title`,
+`description`, схема, `default`, `value` (своё значение шага, `null` — нет) и `effective`
+— с чем шаг работает. `PATCH` принимает список изменений и отвечает тем же видом:
 
 ```json
 {"changes": [
-  {"tool": "mail.send", "field": "send_directly", "value": true},
-  {"tool": "mail.send", "field": "send_directly", "step": "to_client", "value": false}
+  {"step": "to_client", "field": "send_directly", "value": true},
+  {"step": "extra", "field": "send_directly", "value": true, "version_id": "ver_…"}
 ]}
 ```
 
-`value: null` снимает изменение: шаг снова берёт значение задачи, задача — значение по
-умолчанию. Поля и шаги — только существующие, значение проверяется по схеме; всё или
-ничего, ошибки — 422 со списком в `details.errors`. Подробно — в
-[TASKS.md](TASKS.md#настройки).
+`version_id` — какой версии шаг (по умолчанию первая, где он есть). `value: null` или
+значение по умолчанию снимает своё значение. Шаги и поля — только существующие, значение
+проверяется по схеме; всё или ничего, ошибки — 422 со списком в `details.errors`.
+Подробно — в [TASKS.md](TASKS.md#настройки).
 
 ## Одобрения
 

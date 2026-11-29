@@ -134,22 +134,21 @@ export type LogEntry = {
   [field: string]: unknown;
 };
 
-// GET /tasks/{id}/settings (docs/TASKS.md#настройки): per tool its fields, each with the
-// default, the task's value (null — not changed) and every step that runs the tool.
-export type StepSetting = { step: string; card: string; value: unknown; effective: unknown };
+// GET /tasks/{id}/settings (docs/TASKS.md#настройки): each step with settings, in the
+// active version and in the draft waiting; a value holds while the step is the same.
 export type SettingField = {
   name: string;
   title: string;
   description: string;
   schema: Record<string, unknown>;
   default: unknown;
-  all: unknown;
-  steps: StepSetting[];
+  value: unknown;
+  effective: unknown;
 };
-export type ToolSettings = { group: string; tool: string; tool_title: string; fields: SettingField[] };
-export type TaskSettings = { task_id: string; settings: ToolSettings[] };
-// PATCH /tasks/{id}/settings: no step — for the whole task; value null takes it back.
-export type SettingChange = { tool: string; field: string; step?: string; value: unknown };
+export type StepSettings = { step: string; version_id: string | null; tool: string; tool_title: string; card: string; fields: SettingField[] };
+export type TaskSettings = { task_id: string; settings: StepSettings[]; lines: string[] };
+// PATCH /tasks/{id}/settings: the value for that step of that version; null takes it back.
+export type SettingChange = { step: string; field: string; version_id?: string; value: unknown };
 
 // GET /approvals: a draft version waiting for the user (the draft is the approval).
 export type Approval = {

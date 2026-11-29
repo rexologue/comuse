@@ -212,63 +212,64 @@ DIRECTLY = {"tool": "mail.send", "field": "send_directly"}
 
 
 def _approved_letters() -> str:
+    """Letters to drafts by default; the boss's goes at once."""
     from compiler import task_settings
 
     spec = TaskSpec.model_validate(LETTERS)
     version = store.create_task(spec, session_id="ses_1", cards=[], summary="", settings={}, tools=snapshot(spec.tools(), CATALOG))
     store.approve(version.task_id, version.id, CATALOG)
 
-    # Sent straight away, all but the chief's letter, which goes to drafts.
-    settings = task_settings.apply({}, [{**DIRECTLY, "value": True}, {**DIRECTLY, "step": "to_chief", "value": False}], spec, CATALOG)
-    store.set_settings(version.task_id, settings)
+    store.set_settings(version.task_id, task_settings.apply({}, [{**DIRECTLY, "step": "to_boss", "value": True}], [spec], CATALOG))
     return version.task_id
 
 
-async def test_a_renamed_step_keeps_its_own_setting(settings):
-    """Renaming to_chief → to_head made its letter go out directly, and the diff said nothing."""
+def _value(task_id: str, step_id: str, version_id: str | None = None) -> dict:
+    """What the step of the active version (or of `version_id`) runs on."""
     from common.tools.settings import resolve
 
+    version = store.get_version(task_id, version_id) if version_id else store.active_version(task_id)
+    spec = TaskSpec.model_validate(version.spec)
+    step = next(s for s in spec.all_steps() if s.id == step_id)
+    return resolve(store.get_task(task_id).settings, spec, step)
+
+
+async def test_a_renamed_step_starts_on_the_default_and_the_diff_says_so(settings):
+    """Nothing is carried: renamed, the boss's letter goes to drafts until set again."""
     task_id = _approved_letters()
 
-    result = await _compiler(settings).edit(task_id, spec=None, ops=[{"op": "replace", "path": "/steps/to_chief/id", "value": "to_head"}], summary=None)
-    assert any("переименован: to_chief → to_head (его настройки остаются)" in line for line in result["diff"])
-    assert not any(line.startswith(("+ новый шаг", "− убран шаг")) for line in result["diff"])
-
-    store.approve(task_id, result["version_id"], CATALOG)
-
-    task = store.get_task(task_id)
-    assert resolve(task.settings, "mail.send", "to_head") == {"send_directly": False}
-    assert resolve(task.settings, "mail.send", "to_boss") == {"send_directly": True}
-
-
-async def test_a_step_setting_that_does_not_pass_on_is_in_the_diff(settings):
-    """The chief's letter gone, a new one in its place with other arguments and a new
-    id: not the same step, and the diff says its own «drafts» does not pass on."""
-    task_id = _approved_letters()
-
-    other = {"id": "to_head", "tool": "mail.send", "args": {"account": "work", "to": ["head@company.local"], "subject": "Итоги", "body": "Сводка"}}
-    spec = {**LETTERS, "steps": [LETTERS["steps"][0], other, {**other, "id": "to_all", "args": {**other["args"], "to": ["all@company.local"]}}]}
-
-    result = await _compiler(settings).edit(task_id, spec=spec, ops=None, summary=None)
-
-    [line] = [line for line in result["diff"] if "своя настройка" in line]
-    assert "шага to_chief (выключено)" in line and "значение задачи: включено" in line
+    result = await _compiler(settings).edit(task_id, spec=None, ops=[{"op": "replace", "path": "/steps/to_boss/id", "value": "to_head"}], summary=None)
+    assert any("переименован: to_boss → to_head" in line for line in result["diff"])
+    assert any(line.startswith("! шаг to_boss: своя настройка «Отправлять письма сразу» (включено) не переходит") for line in result["diff"])
 
     again = await _compiler(settings).diff(task_id, result["version_id"])
-    assert line in again["lines"]
+    assert any("не переходит" in line for line in again["lines"])
+
+    store.approve(task_id, result["version_id"], CATALOG)
+    assert _value(task_id, "to_head") == {} and store.get_task(task_id).settings == {}
 
 
-async def test_an_edit_tells_the_chat_the_settings_as_they_are_now(settings):
-    """The user turned direct sending on after the task was made; the chat still said
-    the letters would go to drafts, from what compile had told it."""
+async def test_another_recipient_starts_on_the_default(settings):
+    task_id = _approved_letters()
+
+    result = await _compiler(settings).edit(task_id, spec=None, ops=[{"op": "replace", "path": "/steps/to_boss/args/to", "value": ["outsider@company.local"]}], summary=None)
+
+    assert any("шаг или данные, которые он берёт, изменились" in line for line in result["diff"])
+    store.approve(task_id, result["version_id"], CATALOG)
+    assert _value(task_id, "to_boss") == {}
+
+
+async def test_an_unchanged_step_keeps_its_value_through_an_edit(settings):
+    """The chief's subject edited: the boss's letter still goes at once, and the chat is
+    told the values as they are now."""
     from agent_loop import meta_tools
 
     task_id = _approved_letters()
 
-    result = await _compiler(settings).edit(task_id, spec=None, ops=[{"op": "replace", "path": "/steps/to_boss/args/subject", "value": "Итоги"}], summary=None)
+    result = await _compiler(settings).edit(task_id, spec=None, ops=[{"op": "replace", "path": "/steps/to_chief/args/subject", "value": "Итоги"}], summary=None)
 
-    assert result["settings"][0].startswith("Отправлять письма сразу: включено.")
-    assert any("(to_chief): выключено, своё значение шага" in line for line in result["settings"])
+    assert any("(to_boss): Отправлять письма сразу — включено, своё значение шага" in line for line in result["settings"])
+    assert any("(to_chief): Отправлять письма сразу — выключено (по умолчанию)" in line for line in result["settings"])
+    assert not any("не переходит" in line for line in result["diff"])
 
     class Main:
         async def post(self, path, json=None):
@@ -276,6 +277,9 @@ async def test_an_edit_tells_the_chat_the_settings_as_they_are_now(settings):
 
     patched = await meta_tools.call(Main(), "ses_1", "task_patch", {"task_id": task_id, "instruction": "тема «Итоги»"})
     assert patched["output"]["settings"] == result["settings"] and "task_list" in patched["output"]["next"]
+
+    store.approve(task_id, result["version_id"], CATALOG)
+    assert _value(task_id, "to_boss") == {"send_directly": True}
 
 
 async def test_an_edit_back_to_what_runs_makes_no_empty_draft(settings):
@@ -309,55 +313,47 @@ def _settings_api(compiler):
     return httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://compiler")
 
 
-async def test_a_task_never_approved_keeps_a_renamed_steps_own_setting(settings):
-    """The step «to_client» (drafts) of a task with «send at once», renamed before the
-    first approval: the diff said its settings stay, the approval dropped them."""
-    from common.tools.settings import resolve
-    from compiler import task_settings
-
-    spec = TaskSpec.model_validate(LETTERS)
-    first = store.create_task(spec, session_id="ses_1", cards=[], summary="", settings={}, tools=snapshot(spec.tools(), CATALOG))
-    store.set_settings(first.task_id, task_settings.apply({}, [{**DIRECTLY, "value": True}, {**DIRECTLY, "step": "to_chief", "value": False}], spec, CATALOG))
-
-    result = await _compiler(settings).edit(first.task_id, spec=None, ops=[{"op": "replace", "path": "/steps/to_chief/id", "value": "to_head"}], summary=None)
-
-    async with _settings_api(_compiler(settings)) as client:
-        shown = (await client.get(f"/tasks/{first.task_id}/settings")).json()
-    [field] = shown["settings"][0]["fields"]
-    assert {s["step"]: s["effective"] for s in field["steps"]}["to_head"] is False
-
-    store.approve(first.task_id, result["version_id"], CATALOG)
-    assert resolve(store.get_task(first.task_id).settings, "mail.send", "to_head") == {"send_directly": False}
-
-
-async def test_a_new_letter_in_place_of_one_removed_is_not_its_rename(settings):
-    """to_chief (drafts) out, to_partner with another address, subject and text in: the
-    diff called it «переименован (его настройки остаются)» and the new letter went out
-    at once. Now it is a new step, and the diff says both what goes and what it sends."""
-    task_id = _approved_letters()
-    partner = {"id": "to_partner", "tool": "mail.send", "args": {"account": "work", "to": ["partner@company.local"], "subject": "Предложение", "body": "Привет"}}
-
-    result = await _compiler(settings).edit(task_id, spec={**LETTERS, "steps": [LETTERS["steps"][0], partner]}, ops=None, summary=None)
-
-    assert not any("переименован" in line for line in result["diff"])
-    assert any(line.startswith("− своя настройка") and "to_chief (выключено)" in line for line in result["diff"])
-    assert any(line.startswith("! новый шаг to_partner") and "включено (значение задачи)" in line for line in result["diff"])
-
-
-async def test_a_step_a_draft_adds_gets_its_own_setting_before_approval(settings):
-    """422 «шага extra нет» until the draft was approved — and then it sent at once."""
-    from common.tools.settings import resolve
-
+async def test_a_step_a_draft_adds_is_set_before_approval(settings):
     task_id = _approved_letters()
     extra = {"id": "extra", "tool": "mail.send", "args": {"account": "work", "to": ["outside@company.local"], "subject": "Ещё", "body": "…"}}
     result = await _compiler(settings).edit(task_id, spec={**LETTERS, "steps": [*LETTERS["steps"], extra]}, ops=None, summary=None)
 
     async with _settings_api(_compiler(settings)) as client:
-        changed = await client.patch(f"/tasks/{task_id}/settings", json={"changes": [{**DIRECTLY, "step": "extra", "value": False}]})
+        shown = (await client.get(f"/tasks/{task_id}/settings")).json()
+        changed = await client.patch(f"/tasks/{task_id}/settings", json={"changes": [{"field": "send_directly", "step": "extra", "value": True}]})
 
+    assert {(item["step"], item["version_id"]) for item in shown["settings"]} >= {("extra", result["version_id"])}
     assert changed.status_code == 200, changed.text
     store.approve(task_id, result["version_id"], CATALOG)
-    assert resolve(store.get_task(task_id).settings, "mail.send", "extra") == {"send_directly": False}
+    assert _value(task_id, "extra") == {"send_directly": True} and _value(task_id, "to_boss") == {"send_directly": True}
+
+
+async def test_a_value_set_on_a_rejected_draft_goes_with_it(settings):
+    task_id = _approved_letters()
+    extra = {"id": "extra", "tool": "mail.send", "args": {"account": "work", "to": ["outside@company.local"], "subject": "Ещё", "body": "…"}}
+    result = await _compiler(settings).edit(task_id, spec={**LETTERS, "steps": [*LETTERS["steps"], extra]}, ops=None, summary=None)
+
+    async with _settings_api(_compiler(settings)) as client:
+        await client.patch(f"/tasks/{task_id}/settings", json={"changes": [{"field": "send_directly", "step": "extra", "value": True}]})
+    store.reject(task_id, result["version_id"])
+
+    # The same letter added again later starts on drafts; the boss's keeps its value.
+    again = await _compiler(settings).edit(task_id, spec={**LETTERS, "steps": [*LETTERS["steps"], extra]}, ops=None, summary=None)
+    assert _value(task_id, "extra", again["version_id"]) == {}
+    assert _value(task_id, "to_boss") == {"send_directly": True}
+
+
+async def test_a_task_never_approved_keeps_a_drafts_values_while_its_steps_stay(settings):
+    from compiler import task_settings
+
+    spec = TaskSpec.model_validate(LETTERS)
+    first = store.create_task(spec, session_id="ses_1", cards=[], summary="", settings={}, tools=snapshot(spec.tools(), CATALOG))
+    store.set_settings(first.task_id, task_settings.apply({}, [{**DIRECTLY, "step": "to_chief", "value": True}], [spec], CATALOG))
+
+    edited = await _compiler(settings).edit(first.task_id, spec=None, ops=[{"op": "replace", "path": "/title", "value": "Письма 2"}], summary=None)
+    store.approve(first.task_id, edited["version_id"], CATALOG)
+
+    assert _value(first.task_id, "to_chief") == {"send_directly": True}
 
 
 async def test_an_archived_task_closes_its_drafts_and_takes_no_edits(settings):
@@ -400,61 +396,3 @@ async def test_a_hand_edit_of_the_schedule_says_the_description_stayed(settings)
     result = await _compiler(settings).edit(version.task_id, spec=None, ops=[{"op": "replace", "path": "/trigger/expr", "value": "0 9 * * FRI"}], summary=None)
 
     assert any(line.startswith("! описание осталось прежним") for line in result["diff"])
-
-
-async def test_a_rename_rejected_or_followed_by_another_recipient_carries_nothing(settings):
-    """«Send at once» of to_chief went to a rejected rename's id (a new step of that name
-    got it), and to a renamed step given another recipient in the next draft."""
-    from common.tools.settings import resolve
-    from compiler import task_settings
-
-    spec = TaskSpec.model_validate(LETTERS)
-    first = store.create_task(spec, session_id="ses_1", cards=[], summary="", settings={}, tools=snapshot(spec.tools(), CATALOG))
-    store.approve(first.task_id, first.id, CATALOG)
-    task_id = first.task_id
-    # Drafts by default, but to_chief goes at once.
-    store.set_settings(task_id, task_settings.apply({}, [{**DIRECTLY, "step": "to_chief", "value": True}], spec, CATALOG))
-    compiler = _compiler(settings)
-
-    # (a) A rename rejected: a new step of that name later is another letter.
-    renamed = await compiler.edit(task_id, spec=None, ops=[{"op": "replace", "path": "/steps/to_chief/id", "value": "to_x"}], summary=None)
-    store.reject(task_id, renamed["version_id"])
-    outsider = {"id": "to_x", "tool": "mail.send", "args": {"account": "work", "to": ["outsider@company.local"], "subject": "Привет", "body": "…"}}
-    added = await compiler.edit(task_id, spec={**LETTERS, "steps": [*LETTERS["steps"], outsider]}, ops=None, summary=None)
-    assert not any("to_x" in line and "включено" in line for line in added["diff"])
-    store.approve(task_id, added["version_id"], CATALOG)
-    assert resolve(store.get_task(task_id).settings, "mail.send", "to_x") == {}
-
-    # (b) Renamed, then given another recipient in the next draft: not the same letter.
-    step = await compiler.edit(task_id, spec=None, ops=[{"op": "replace", "path": "/steps/to_chief/id", "value": "to_y"}], summary=None)
-    moved = await compiler.edit(task_id, spec=None, ops=[{"op": "replace", "path": "/steps/to_y/args/to", "value": ["outsider2@company.local"]}], summary=None)
-    assert step["version_id"] != moved["version_id"]
-    store.approve(task_id, moved["version_id"], CATALOG)
-    assert resolve(store.get_task(task_id).settings, "mail.send", "to_y") == {}
-
-
-async def test_a_step_given_another_recipient_keeps_its_value_and_the_diff_says_so(settings):
-    from compiler import task_settings
-
-    spec = TaskSpec.model_validate(LETTERS)
-    first = store.create_task(spec, session_id="ses_1", cards=[], summary="", settings={}, tools=snapshot(spec.tools(), CATALOG))
-    store.approve(first.task_id, first.id, CATALOG)
-    store.set_settings(first.task_id, task_settings.apply({}, [{**DIRECTLY, "step": "to_chief", "value": True}], spec, CATALOG))
-
-    result = await _compiler(settings).edit(first.task_id, spec=None, ops=[{"op": "replace", "path": "/steps/to_chief/args/to", "value": ["outsider@company.local"]}], summary=None)
-
-    assert any(line.startswith("! шаг to_chief: аргументы изменились") and "включено" in line for line in result["diff"])
-
-
-async def test_a_task_never_approved_names_its_letters_that_go_at_once(settings):
-    """The panel's diff of a draft never approved said nothing of settings."""
-    from compiler import task_settings
-
-    spec = TaskSpec.model_validate(LETTERS)
-    first = store.create_task(spec, session_id="ses_1", cards=[], summary="", settings={}, tools=snapshot(spec.tools(), CATALOG))
-    store.set_settings(first.task_id, task_settings.apply({}, [{**DIRECTLY, "value": True}], spec, CATALOG))
-    edited = await _compiler(settings).edit(first.task_id, spec=None, ops=[{"op": "replace", "path": "/title", "value": "Письма 2"}], summary=None)
-
-    lines = (await _compiler(settings).diff(first.task_id, edited["version_id"]))["lines"]
-
-    assert any(line.startswith("! новый шаг to_boss") and "включено (значение задачи)" in line for line in lines)

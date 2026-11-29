@@ -87,22 +87,22 @@ async def reject(task_id: str, version_id: str, chain: bool = False):
 
 
 class SettingsChanges(BaseModel):
-    # Each {tool, field, value, step?}: no step — for the whole task; value null — back.
+    # Each {step, field, value, version_id?}: the value for that step; null — back to the default.
     changes: list[dict[str, Any]]
 
 
-@router.get("/tasks/{task_id}/settings", summary="The settings of the task's tools: default, for the whole task, per step")
+@router.get("/tasks/{task_id}/settings", summary="The settings of the task's steps: default and each step's own value")
 async def get_settings(task_id: str, request: Request):
     return await _settings_view(store.get_task(task_id), request)
 
 
-@router.patch("/tasks/{task_id}/settings", summary="Change settings: [{tool, field, value, step?}], value null takes it back")
+@router.patch("/tasks/{task_id}/settings", summary="Change settings: [{step, field, value, version_id?}], value null takes it back")
 async def patch_settings(task_id: str, body: SettingsChanges, request: Request):
     task = store.get_task(task_id)
     catalog = await request.app.state.compiler.catalog()
 
     versions = _versions(task)
-    settings = task_settings.apply(_carried(task, versions), body.changes, [TaskSpec.model_validate(v.spec) for v in versions], catalog)
+    settings = task_settings.apply(task.settings or {}, body.changes, [TaskSpec.model_validate(v.spec) for v in versions], catalog, [v.id for v in versions])
 
     return await _settings_view(store.set_settings(task_id, settings), request)
 
@@ -112,18 +112,10 @@ async def _settings_view(task, request: Request) -> dict[str, Any]:
     catalog = await request.app.state.compiler.catalog()
     specs = [TaskSpec.model_validate(v.spec) for v in versions]
 
-    view = task_settings.view(_carried(task, versions), specs, catalog, [card for v in versions for card in v.cards or []])
+    view = task_settings.view(task.settings or {}, specs, catalog, [card for v in versions for card in v.cards or []], [v.id for v in versions])
 
     # `lines`: the same in words, for the chat to tell the user.
     return {"task_id": task.id, "settings": view, "lines": task_settings.lines(view)}
-
-
-def _carried(task, versions: list) -> dict[str, Any]:
-    """The settings with the renamed steps of the newest version shown under their new ids."""
-    last = versions[-1]
-    renamed = task_settings.carried(store.settings_chain(task.id, TaskSpec.model_validate(last.spec), last.parent_version_id))
-
-    return task_settings.carry(task.settings or {}, renamed)
 
 
 def _versions(task) -> list:

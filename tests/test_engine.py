@@ -109,9 +109,13 @@ async def test_error_with_retries_then_fail(settings, monkeypatch):
 
 
 async def test_each_step_carries_its_own_settings(settings):
-    """The step's value, else the task's; the executor fills in the defaults."""
+    """The step's own values; the executor fills in the defaults."""
+    from common.schemas.task import TaskSpec
+    from common.tools.settings import fingerprint
+
     main = FakeMain(_tools())
-    task_settings = {"fs": {"fs.move": {"overwrite": {"all": False, "steps": {"move": True}}, "keep": {"all": 1}}}}
+    mark = fingerprint(TaskSpec.model_validate(SPEC), "move")
+    task_settings = {"steps": [{"step": "move", "tool": "fs.move", "fingerprint": mark, "values": {"overwrite": True, "keep": 1}}]}
 
     await RunEngine(main).execute(_make_run(SPEC, task_settings=task_settings))
 

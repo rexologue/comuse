@@ -1,9 +1,11 @@
-"""A task's settings (common/tools/settings.py): what the user changed in the settings
-of the tools its steps run, for the whole task or one step.
+"""A task's settings (common/tools/settings.py): the values the user set for its steps,
+each for one step while that step stays the same (its fingerprint).
 
 The schemas come from the tool catalog (each manifest carries its tool's
 `settings_schema`), so the compiler never imports tool code. The compiler and the LLM
-never choose values: everything starts at the tool's default and only the user changes it."""
+never choose values: every step starts at the tool's default and only the user changes
+it. Nothing is carried: a step that changed — renamed, another recipient, other data it
+takes — is a new step and runs on the default; the diff the user approves says so."""
 
 from __future__ import annotations
 
@@ -14,316 +16,207 @@ from jsonschema import Draft202012Validator
 
 from common.errors import ApiError
 from common.schemas.task import TaskSpec
-from common.tools.settings import changed, tool_group
-from compiler.cards import renames
-
-
-def sync(
-    current: dict[str, Any],
-    spec: Specs,
-    catalog: dict[str, dict[str, Any]],
-    renamed: dict[str, str] | None = None,
-) -> dict[str, Any]:
-    """What the user changed, for a new version of the task: kept for the tools it still
-    runs, and for each step that is still there with the same tool — under its new id
-    when it was renamed (`renamed`: {new id: old id}, compiler/cards.py:renames)."""
-    steps = _steps(spec)
-    renamed = renamed or {}
-    out: dict[str, Any] = {}
-
-    for tool, properties in _schemas(spec, catalog).items():
-        kept: dict[str, Any] = {}
-
-        for field, levels in changed(current, tool).items():
-            if field not in properties:
-                continue
-
-            level = {"all": levels["all"]} if "all" in levels else {}
-            values = levels.get("steps") or {}
-            own = {}
-            for step in steps[tool]:
-                if step in values:
-                    own[step] = values[step]
-                elif renamed.get(step) in values and renamed[step] not in steps[tool]:
-                    own[step] = values[renamed[step]]
-            if own:
-                level["steps"] = own
-            if level:
-                kept[field] = level
-
-        if kept:
-            out.setdefault(tool_group(tool), {})[tool] = kept
-
-    return out
-
-
-def carry(current: dict[str, Any], renamed: dict[str, str]) -> dict[str, Any]:
-    """Own values under the new ids of renamed steps ({new id: old id}), the old ones kept
-    (sync drops them once a version without them is approved). Not stored at an edit:
-    worked out again whenever needed (carried), so a rejected rename leaves nothing."""
-    out = copy.deepcopy(current or {})
-
-    for tools in out.values():
-        for fields in tools.values():
-            for levels in fields.values():
-                own = levels.get("steps") or {}
-                for new_id, old_id in renamed.items():
-                    if old_id in own and new_id not in own:
-                        own[new_id] = own[old_id]
-
-    return out
-
-
-def keep_steps(current: dict[str, Any], step_ids: set[str]) -> dict[str, Any]:
-    """The own values of the steps in `step_ids` only; the task's values stay."""
-    out = copy.deepcopy(current or {})
-
-    for tools in out.values():
-        for fields in tools.values():
-            for levels in fields.values():
-                if "steps" in levels:
-                    levels["steps"] = {step: value for step, value in levels["steps"].items() if step in step_ids}
-                    if not levels["steps"]:
-                        del levels["steps"]
-
-    return out
-
-
-def carried(chain: list[TaskSpec]) -> dict[str, str]:
-    """{id in the last version: id its own values are kept under} along `chain` — what the
-    settings refer to first (the active version; for a task never approved, its first
-    draft), then each version made from the one before, the new one last. A step renamed on
-    the way is the same step only if, at the end, its arguments are still those it had
-    under the id its value is kept under: renamed in one draft and given another recipient
-    in the next, it is a letter to someone else and takes the task's value."""
-    if len(chain) < 2:
-        return {}
-
-    final = chain[-1]
-    args = {step.id: (step.args, step.foreach) for step in final.all_steps()}
-    # Each final step: the id it has in the version being walked back to, and its arguments there.
-    pointer = {step_id: step_id for step_id in args}
-    found: dict[str, str] = {}
-
-    for older, newer in reversed(list(zip(chain, chain[1:]))):
-        hop = renames(older, newer)
-        old_args = {step.id: (step.args, step.foreach) for step in older.all_steps()}
-
-        for step_id, at in list(pointer.items()):
-            was = hop.get(at, at)
-            if was not in old_args:
-                del pointer[step_id]
-                continue
-
-            pointer[step_id] = was
-            if was != step_id and old_args[was] == args[step_id]:
-                found[step_id] = was
-            elif was != step_id:
-                found.pop(step_id, None)
-
-    return found
-
-
-def notes(
-    current: dict[str, Any], old: TaskSpec | None, new: TaskSpec, catalog: dict[str, dict[str, Any]], renamed: dict[str, str] | None = None,
-) -> list[str]:
-    """What a new version does to the steps' settings, in words, for the diff the user
-    approves: an own value that passes to no step while the tool still runs (its work now
-    runs on the task's value), a step it adds whose value is not the default — a new
-    letter that will be sent at once because the task sends at once — and a step whose
-    arguments changed (another recipient) that keeps a value of its own. `old` None: a
-    task never approved — every step is new. `renamed`: carried(), else old→new."""
-    if renamed is None:
-        renamed = renames(old, new) if old is not None else {}
-    old_steps, new_steps = (_steps(old) if old is not None else {}), _steps(new)
-    kept = sync(carry(current, renamed), new, catalog, renamed)
-    out = []
-
-    for tool, properties in _schemas(new, catalog).items():
-        task_level = changed(kept, tool)
-
-        for field, levels in changed(current, tool).items():
-            if field not in properties:
-                continue
-
-            for step, value in (levels.get("steps") or {}).items():
-                if step not in old_steps.get(tool, []) or step in new_steps[tool] or step in renamed.values():
-                    continue
-
-                title = properties[field].get("title") or field
-                task_value = (task_level.get(field) or {}).get("all", properties[field].get("default"))
-                out.append(
-                    f"− своя настройка «{title}» шага {step} ({_words(value)}) пропадёт вместе с шагом; "
-                    f"шаги {', '.join(new_steps[tool])} берут значение задачи: {_words(task_value)}"
-                )
-
-        added = [step for step in new_steps[tool] if step not in old_steps.get(tool, []) and step not in renamed]
-        for field, prop in properties.items():
-            levels = changed(kept, tool).get(field) or {}
-            for step in added:
-                value = (levels.get("steps") or {}).get(step, levels.get("all", prop.get("default")))
-                if value != prop.get("default"):
-                    origin = "своё значение шага" if step in (levels.get("steps") or {}) else "значение задачи"
-                    out.append(
-                        f"! новый шаг {step}: «{prop.get('title') or field}» — {_words(value)} ({origin}); своё значение "
-                        "шагу можно задать в настройках задачи до одобрения"
-                    )
-
-        # The same step with other arguments (another recipient) keeps its own value.
-        before = {step.id: step.args for step in old.all_steps()} if old is not None else {}
-        for step in new.all_steps():
-            if step.tool != tool or step.id not in before or before[step.id] == step.args:
-                continue
-            for field, prop in properties.items():
-                levels = changed(kept, tool).get(field) or {}
-                own = (levels.get("steps") or {}).get(step.id)
-                if own is not None and own != levels.get("all", prop.get("default")):
-                    out.append(
-                        f"! шаг {step.id}: аргументы изменились, а своё значение «{prop.get('title') or field}» — "
-                        f"{_words(own)} — остаётся у него; проверьте, нужно ли оно с новыми аргументами"
-                    )
-
-    return out
-
-
-
-def _words(value: Any) -> str:
-    return ("включено" if value else "выключено") if isinstance(value, bool) else str(value)
-
-
-def apply(current: dict[str, Any], changes: list[dict[str, Any]], spec: Specs, catalog: dict[str, dict[str, Any]]) -> dict[str, Any]:
-    """The user's changes, each `{tool, field, value, step?}`: no `step` — for the whole
-    task, `step` — for that step; `value: null` takes the change back (the step goes back
-    to the task's value, the task's to the default). All or nothing."""
-    schemas, steps = _schemas(spec, catalog), _steps(spec)
-    out = copy.deepcopy(current or {})
-    errors: list[str] = []
-
-    for change in changes:
-        tool, field, step, value = change.get("tool"), change.get("field"), change.get("step"), change.get("value")
-        where = f"{tool}.{field}" + (f" (шаг {step})" if step else "")
-
-        if tool not in schemas:
-            errors.append(f"{where}: у команд задачи нет настроек `{tool}`; есть: {sorted(schemas)}")
-            continue
-
-        if field not in schemas[tool]:
-            errors.append(f"{where}: такой настройки нет; есть: {sorted(schemas[tool])}")
-            continue
-
-        if step is not None and step not in steps[tool]:
-            errors.append(f"{where}: шага `{step}` с этой командой в задаче нет; есть: {steps[tool]}")
-            continue
-
-        if value is not None:
-            problems = [e.message for e in Draft202012Validator(schemas[tool][field]).iter_errors(value)]
-            if problems:
-                errors.append(f"{where}: {'; '.join(problems)}")
-                continue
-
-        levels = out.setdefault(tool_group(tool), {}).setdefault(tool, {}).setdefault(field, {})
-        if step is None:
-            _set(levels, "all", value)
-        else:
-            _set(levels.setdefault("steps", {}), step, value)
-
-    if errors:
-        raise ApiError(status_code=422, message="Настройки не изменены", details={"errors": errors})
-
-    return sync(out, spec, catalog)
-
-
-def view(current: dict[str, Any], spec: Specs, catalog: dict[str, dict[str, Any]], cards: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """For the task's panel: per tool its fields, each with the default, the task's value
-    and every step that runs the tool, with the step's own value and what it runs on."""
-    steps, texts = _steps(spec), _card_texts(cards)
-    out = []
-
-    for tool, properties in _schemas(spec, catalog).items():
-        levels_of = changed(current, tool)
-        fields = []
-
-        for name, prop in properties.items():
-            levels = levels_of.get(name) or {}
-            default, task_value = prop.get("default"), levels.get("all")
-            task_effective = default if task_value is None else task_value
-
-            fields.append({
-                "name": name,
-                "title": prop.get("title") or name,
-                "description": prop.get("description") or "",
-                "schema": prop,
-                "default": default,
-                "all": task_value,
-                "steps": [
-                    {
-                        "step": step,
-                        "card": texts.get(step, step),
-                        "value": (levels.get("steps") or {}).get(step),
-                        "effective": (levels.get("steps") or {}).get(step, task_effective),
-                    }
-                    for step in steps[tool]
-                ],
-            })
-
-        out.append({"group": tool_group(tool), "tool": tool, "tool_title": catalog[tool].get("title") or tool, "fields": fields})
-
-    return out
-
-
-def lines(settings_view: list[dict[str, Any]]) -> list[str]:
-    """The values in words, for the agent to tell the user: «Отправлять письма сразу:
-    выключено (по умолчанию). …» — a bare false next to the title reads as the opposite
-    to a model — and a line for each step with a value of its own."""
-    out = []
-
-    titles = [field["title"] for tool in settings_view for field in tool["fields"]]
-
-    for tool in settings_view:
-        for field in tool["fields"]:
-            value = field["default"] if field["all"] is None else field["all"]
-            origin = " (по умолчанию)" if field["all"] is None else ""
-            # The same setting of two commands (mail.send, mail.forward): whose each is.
-            whose = f" — {tool['tool_title']}" if titles.count(field["title"]) > 1 else ""
-            out.append(f"{field['title']}{whose}: {_words(value)}{origin}. {field['description']}".strip())
-
-            for step in field["steps"]:
-                if step["value"] is not None:
-                    out.append(f"{field['title']} — шаг «{step['card']}» ({step['step']}): {_words(step['value'])}, своё значение шага")
-
-    return out
+from common.tools.settings import entries, fingerprint
 
 
 Specs = TaskSpec | list[TaskSpec]
 
 
-def _all_steps(specs: Specs) -> list:
-    """The steps of a version — or of the active one and the draft waiting after it: a
-    step the draft adds has its settings set before approval, not first run on the task's."""
-    return [step for spec in (specs if isinstance(specs, list) else [specs]) for step in spec.all_steps()]
+def apply(
+    current: dict[str, Any],
+    changes: list[dict[str, Any]],
+    specs: list[TaskSpec],
+    catalog: dict[str, dict[str, Any]],
+    version_ids: list[str] | None = None,
+) -> dict[str, Any]:
+    """The user's changes, each `{step, field, value, version_id?, tool?}`: the value for
+    that step as it is in that version (by default the first of `specs` that has the
+    step); `value: null` takes it back to the default. All or nothing."""
+    version_ids = version_ids or [str(i) for i in range(len(specs))]
+    out = _entries_copy(current)
+    errors: list[str] = []
+
+    for change in changes:
+        step_id, field, value = change.get("step"), change.get("field"), change.get("value")
+        where = f"шаг {step_id}, {field}"
+
+        if not step_id:
+            errors.append(f"{field}: настройки задаются шагу — укажите step")
+            continue
+
+        spec = _spec_with(step_id, specs, version_ids, change.get("version_id"))
+        if spec is None:
+            known = sorted({s.id for spec in specs for s in spec.all_steps() if s.tool})
+            errors.append(f"{where}: такого шага в задаче нет; есть: {known}")
+            continue
+
+        step = next(s for s in spec.all_steps() if s.id == step_id)
+        properties = _properties(step.tool, catalog)
+        if change.get("tool") not in (None, step.tool):
+            errors.append(f"{where}: шаг вызывает {step.tool}, а не {change['tool']}")
+            continue
+
+        if field not in properties:
+            errors.append(f"{where}: такой настройки у {step.tool} нет; есть: {sorted(properties) or 'никаких'}")
+            continue
+
+        if value is not None:
+            problems = [e.message for e in Draft202012Validator(properties[field]).iter_errors(value)]
+            if problems:
+                errors.append(f"{where}: {'; '.join(problems)}")
+                continue
+
+        mark = fingerprint(spec, step_id)
+        entry = next((e for e in out if e["step"] == step_id and e["tool"] == step.tool and e["fingerprint"] == mark), None)
+        if entry is None:
+            entry = {"step": step_id, "tool": step.tool, "fingerprint": mark, "values": {}}
+            out.append(entry)
+
+        if value is None or value == properties[field].get("default"):
+            entry["values"].pop(field, None)
+        else:
+            entry["values"][field] = value
+
+    if errors:
+        raise ApiError(status_code=422, message="Настройки не изменены", details={"errors": errors})
+
+    return _stored([e for e in out if e["values"]])
 
 
-def _schemas(spec: Specs, catalog: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    """{tool: {field: schema}} for the tools the spec runs that have settings, in step order."""
-    out: dict[str, dict[str, Any]] = {}
+def keep(current: dict[str, Any], specs: list[TaskSpec]) -> dict[str, Any]:
+    """The values of the steps one of `specs` still has as they were set (the active
+    version, the drafts waiting): the others can never apply again."""
+    marks = {(step.id, step.tool, fingerprint(spec, step.id)) for spec in specs for step in spec.all_steps() if step.tool}
 
-    for step in _all_steps(spec):
-        schema = (catalog.get(step.tool or "") or {}).get("settings_schema")
-        if schema and step.tool not in out:
-            out[step.tool] = schema.get("properties") or {}
+    return _stored([e for e in _entries_copy(current) if (e["step"], e["tool"], e["fingerprint"]) in marks])
+
+
+def notes(current: dict[str, Any], old: TaskSpec | None, new: TaskSpec, catalog: dict[str, dict[str, Any]]) -> list[str]:
+    """For the diff the user approves: each step of `old` with a value of its own that the
+    new version does not run as it was — changed, renamed or gone — so that value goes."""
+    if old is None:
+        return []
+
+    kept = {(step.id, step.tool, fingerprint(new, step.id)) for step in new.all_steps() if step.tool}
+    out = []
+
+    for step in old.all_steps():
+        values = _own(current, old, step)
+        if not values or (step.id, step.tool, fingerprint(old, step.id)) in kept:
+            continue
+
+        properties = _properties(step.tool, catalog)
+        gone = not any(s.id == step.id for s in new.all_steps())
+        for field, value in values.items():
+            prop = properties.get(field) or {}
+            why = "шага в новой версии нет" if gone else "шаг или данные, которые он берёт, изменились"
+            out.append(
+                f"! шаг {step.id}: своя настройка «{prop.get('title') or field}» ({_words(value)}) не переходит — {why}; "
+                f"в новой версии — {_words(prop.get('default'))} (по умолчанию), задать заново можно в настройках шага"
+            )
 
     return out
 
 
-def _steps(spec: Specs) -> dict[str, list[str]]:
-    """{tool: [ids of the steps that run it]}, in step order."""
-    out: dict[str, list[str]] = {}
+def view(
+    current: dict[str, Any],
+    specs: Specs,
+    catalog: dict[str, dict[str, Any]],
+    cards: list[dict[str, Any]],
+    version_ids: list[str | None] | None = None,
+) -> list[dict[str, Any]]:
+    """For the task's panel: each step that has settings, in each version shown, with
+    every field's default, its own value and what it runs on."""
+    specs = specs if isinstance(specs, list) else [specs]
+    version_ids = version_ids or [None] * len(specs)
+    texts = _card_texts(cards)
+    out = []
 
-    for step in _all_steps(spec):
-        if step.tool and step.id not in out.get(step.tool, []):
-            out.setdefault(step.tool, []).append(step.id)
+    for spec, version_id in zip(specs, version_ids):
+        for step in spec.all_steps():
+            properties = _properties(step.tool, catalog)
+            if not properties:
+                continue
+
+            own = _own(current, spec, step)
+            out.append({
+                "step": step.id,
+                "version_id": version_id,
+                "tool": step.tool,
+                "tool_title": catalog[step.tool].get("title") or step.tool,
+                "card": texts.get(step.id, step.id),
+                "fields": [
+                    {
+                        "name": name,
+                        "title": prop.get("title") or name,
+                        "description": prop.get("description") or "",
+                        "schema": prop,
+                        "default": prop.get("default"),
+                        "value": own.get(name),
+                        "effective": own.get(name, prop.get("default")),
+                    }
+                    for name, prop in properties.items()
+                ],
+            })
 
     return out
+
+
+def lines(settings_view: list[dict[str, Any]]) -> list[str]:
+    """The values in words, for the agent to tell the user: «Шаг «Отправить письмо …»
+    (send): Отправлять письма сразу — выключено (по умолчанию). …» — a bare false next to
+    the title reads as the opposite to a model. A step shown in two versions alike, once."""
+    out: list[str] = []
+
+    for item in settings_view:
+        for field in item["fields"]:
+            origin = " (по умолчанию)" if field["value"] is None else ", своё значение шага"
+            line = f"Шаг «{item['card']}» ({item['step']}): {field['title']} — {_words(field['effective'])}{origin}. {field['description']}".strip()
+            if line not in out:
+                out.append(line)
+
+    return out
+
+
+def _own(current: dict[str, Any], spec: TaskSpec, step) -> dict[str, Any]:
+    mark = fingerprint(spec, step.id)
+
+    for entry in entries(current):
+        if entry.get("step") == step.id and entry.get("tool") == step.tool and entry.get("fingerprint") == mark:
+            return dict(entry.get("values") or {})
+
+    return {}
+
+
+def _spec_with(step_id: str, specs: list[TaskSpec], version_ids: list[str], version_id: str | None) -> TaskSpec | None:
+    for spec, vid in zip(specs, version_ids):
+        if version_id not in (None, vid):
+            continue
+        if any(step.id == step_id and step.tool for step in spec.all_steps()):
+            return spec
+
+    return None
+
+
+def _properties(tool: str | None, catalog: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    schema = (catalog.get(tool or "") or {}).get("settings_schema") or {}
+
+    return schema.get("properties") or {}
+
+
+def _entries_copy(current: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        {"step": e.get("step"), "tool": e.get("tool"), "fingerprint": e.get("fingerprint"), "values": dict(e.get("values") or {})}
+        for e in copy.deepcopy(entries(current))
+    ]
+
+
+def _stored(items: list[dict[str, Any]]) -> dict[str, Any]:
+    return {"steps": items} if items else {}
+
+
+def _words(value: Any) -> str:
+    return ("включено" if value else "выключено") if isinstance(value, bool) else str(value)
 
 
 def _card_texts(cards: list[dict[str, Any]]) -> dict[str, str]:
@@ -334,10 +227,3 @@ def _card_texts(cards: list[dict[str, Any]]) -> dict[str, str]:
         texts.update(_card_texts(card.get("children") or []))
 
     return texts
-
-
-def _set(level: dict[str, Any], key: str, value: Any) -> None:
-    if value is None:
-        level.pop(key, None)
-    else:
-        level[key] = value

@@ -171,7 +171,7 @@ SQLite почти ничего не умеет менять в колонках 
 | `title`, `description` | строка, текст | Из активной версии (до одобрения — из первой) |
 | `status` | строка, индекс | `draft`, `active`, `paused`, `archived` (см. [TASKS.md](TASKS.md#статусы)) |
 | `current_version_id` | строка | Активная версия; пусто, пока ни одна не одобрена |
-| `settings` | JSON | Что пользователь поменял в настройках команд, для всей задачи или шага: `{"mail": {"mail.send": {"send_directly": {"all": true, "steps": {"to_client": false}}}}}` (см. [TASKS.md](TASKS.md#настройки)) |
+| `settings` | JSON | Свои значения настроек шагов: `{"steps": [{"step", "tool", "fingerprint", "values"}]}` — значение действует, пока шаг тот же (см. [TASKS.md](TASKS.md#настройки)) |
 | `source_session_id` | строка | Чат, из которого задача собрана; туда приходят сообщения запусков |
 | `created_at`, `updated_at` | время | Создана, изменена |
 
