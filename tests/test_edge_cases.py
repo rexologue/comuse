@@ -1,4 +1,4 @@
-"""The small things the stress test found: a server's answer as text, a folder written with
+"""Small cases: a server's answer as text, a folder written with
 a slash on a server of dots, a letter without a Date, a forwarded .eml and a docx footer
 read, cards without «— —», an absolute path hidden in a list."""
 

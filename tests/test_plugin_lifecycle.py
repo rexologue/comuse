@@ -1,4 +1,4 @@
-"""Plugins as the stress test found them: a command's files written back as tools.show gives
+"""Plugins over their life: a command's files written back as tools.show gives
 them, a server whose process died between calls, a call cut off by a restart, accounts left
 with their secrets after their plugin is gone, a new plugin's own account kind that could
 not be tried, a form that took any value."""

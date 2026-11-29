@@ -209,7 +209,7 @@ def approve(task_id: str, version_id: str, catalog: dict[str, dict[str, Any]]) -
         task.settings = task_settings.keep(task.settings or {}, [spec, *(TaskSpec.model_validate(v.spec) for v in waiting)])
         task.title = version.spec.get("title", task.title)
         task.description = version.spec.get("description", task.description)
-        if task.status in ("draft", "archived"):
+        if task.status == "draft":
             task.status = "active"
 
         db.commit()

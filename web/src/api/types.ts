@@ -30,7 +30,8 @@ export type Job = { task_id: string; expr: string | null; next_run_time: string 
 // GET /events: {id, type, payload, created_at} (docs/API.md#события).
 export type AgentEvent = { id: number; type: string; payload: Record<string, unknown>; created_at: string };
 
-export type ChatRole = "user" | "assistant" | "tool" | "notice";
+// answer: what came of the user's «да»/«нет» (for the model; the command rows show it).
+export type ChatRole = "user" | "assistant" | "tool" | "notice" | "answer";
 
 export type ToolCall = { id: string; function: { name: string; arguments: string } };
 

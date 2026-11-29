@@ -1,4 +1,4 @@
-"""Tables and data as people make them, as the stress test found them mishandled: merged
+"""Tables and data as people make them: merged
 cells, a header twice, a title above the table, a totals row, a client written two ways,
 a CSV of `;` in cp1251, numbers with thin spaces; a file that is not a table; outputs of
 the same name; a model echoing a schema's field names; a template given null or a string

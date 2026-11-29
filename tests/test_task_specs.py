@@ -1,4 +1,4 @@
-"""What tasks and the compiler got wrong in the stress test: a foreach result that cannot
+"""Tasks and the compiler: a foreach result that must
 say what each item was, references into it that pass and fail at the run, a user's own
 values turned into variables nobody fills, a dead task after its only draft goes, a tried
 command left out, a diff against a draft in between, a gone command with no way out, run

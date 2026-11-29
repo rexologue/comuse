@@ -80,7 +80,6 @@
 | `POST /tasks/{id}/pause`, `/resume`, `/archive` | Приостановить, возобновить, убрать в архив |
 | `GET /tasks/{id}/settings` | Настройки шагов задачи: значение по умолчанию и своё значение каждого шага |
 | `PATCH /tasks/{id}/settings` | `{changes: [{step, field, value, version_id?}]}` — значение шагу; `value: null` — снять |
-| `PUT /tasks/{id}/settings` | Изменить значения настроек |
 
 **Сборка.** `POST /compiler/compile {session_id, title?, hint?}` →
 
