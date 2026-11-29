@@ -47,7 +47,7 @@ export function TopBar({ eventsOpen, onToggleEvents, onToggleLeft, onToggleRight
         </Button>
       )}
       <Link to="/" className="truncate font-semibold">
-        Офисный агент
+        comuse
       </Link>
 
       <Tooltip>

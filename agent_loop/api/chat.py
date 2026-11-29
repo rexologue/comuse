@@ -43,7 +43,7 @@ class ChatRequest(BaseModel):
 
 @router.get("/v1/models", summary="The single model this service exposes")
 async def models():
-    return {"object": "list", "data": [{"id": MODEL_NAME, "object": "model", "owned_by": "fintech2026"}]}
+    return {"object": "list", "data": [{"id": MODEL_NAME, "object": "model", "owned_by": "comuse"}]}
 
 
 @router.post("/v1/chat/completions", summary="Chat turn (OpenAI-compatible)")

@@ -3,9 +3,9 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "fintech2026"
-version = "0.1.0"
-description = "Office agent: chat → frozen task → scheduled, deterministic runs"
+name = "comuse"
+version = "1.0.0"
+description = "comuse, an office agent: chat → frozen task → scheduled, deterministic runs"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
@@ -37,6 +37,8 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "pytest-asyncio>=0.24"]
+# The desktop app (desktop/, comuse.spec): its window and the build into one program.
+desktop = ["pywebview>=5.3", "pyinstaller>=6.10"]
 
 [tool.hatch.build.targets.wheel]
 packages = [

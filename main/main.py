@@ -59,7 +59,7 @@ async def lifespan(app: FastAPI):
 # the API token.
 app = create_service_app(
     name="main",
-    title="Office agent · main",
+    title="comuse · main",
     routers=[
         (internal_api.router, "internal"),
         (tasks_api.router, "tasks"),

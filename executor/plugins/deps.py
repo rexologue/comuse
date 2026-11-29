@@ -43,7 +43,7 @@ def lock(folder: Path, cache_dir: Path) -> list[str]:
 
     _uv(
         ["pip", "compile", REQUIREMENTS, "-o", LOCK, "--generate-hashes", "--only-binary", ":all:",
-         "--python", sys.executable, "--no-header", "--quiet"],
+         "--python", base_python(), "--no-header", "--quiet"],
         cwd=folder,
         cache_dir=cache_dir,
         what="Не удалось подобрать пакеты",
@@ -88,7 +88,7 @@ def _ensure_venv(folder: Path, cache_dir: Path) -> Path:
         return python_of(folder)
 
     shutil.rmtree(venv, ignore_errors=True)
-    _uv(["venv", VENV, "--python", sys.executable, "--quiet"], cwd=folder, cache_dir=cache_dir, what="Не удалось создать окружение")
+    _uv(["venv", VENV, "--python", base_python(), "--quiet"], cwd=folder, cache_dir=cache_dir, what="Не удалось создать окружение")
 
     if _lines(lock_text):
         _uv(
@@ -104,7 +104,21 @@ def _ensure_venv(folder: Path, cache_dir: Path) -> Path:
     return python_of(folder)
 
 
+def base_python() -> str:
+    """The Python a plugin's .venv is made from: the agent's own, or in the desktop app
+    (one binary, no Python beside it) the same version, which uv finds or downloads."""
+    if getattr(sys, "frozen", False):
+        return f"{sys.version_info.major}.{sys.version_info.minor}"
+
+    return sys.executable
+
+
 def uv_bin() -> str:
+    # The desktop app carries uv inside (comuse.spec).
+    bundled = Path(getattr(sys, "_MEIPASS", "")) / "bin" / ("uv.exe" if os.name == "nt" else "uv")
+    if getattr(sys, "frozen", False) and bundled.is_file():
+        return str(bundled)
+
     try:
         from uv import find_uv_bin
 

@@ -20,3 +20,7 @@ sandbox/
 # Фронт
 /web/node_modules/
 /web/dist/
+
+# The desktop program built by comuse.spec.
+/build/
+/dist/

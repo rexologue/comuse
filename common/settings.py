@@ -15,6 +15,10 @@ class SettingsError(Exception):
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 
+# Where relative paths (DATA_DIR, LOG_DIR, the working folder's default) are anchored:
+# the repository, or the folder the desktop app keeps its files in (desktop/app.py).
+HOME_DIR = Path(os.environ["COMUSE_HOME"]).expanduser() if os.environ.get("COMUSE_HOME") else ROOT_DIR
+
 # RUN_MODE=single: every service but main is mounted under this prefix on main's port
 # (single_app.py).
 SINGLE_PREFIX = "/svc"
@@ -22,7 +26,7 @@ SINGLE_PREFIX = "/svc"
 # Every variable the services read here (the working settings add theirs in
 # common/tunables.py), for the check that no value is a leftover comment.
 ENV_NAMES = (
-    "SERVICE_NAME", "SERVICE_HOST", "PORT", "MAIN_URL", "RUN_MODE", "SELF_URL", "MAIN_PORT",
+    "COMUSE_HOME", "SERVICE_NAME", "SERVICE_HOST", "PORT", "MAIN_URL", "RUN_MODE", "SELF_URL", "MAIN_PORT",
     "INTERNAL_TOKEN", "API_TOKEN", "ALLOWED_HOSTS", "ALLOWED_ORIGINS", "DATA_DIR", "LOG_DIR", "LOG_LEVEL",
     "LLM_MODEL", "LLM_BASE_URL", "LLM_API_KEY", "LLM_MODEL_CHAT", "LLM_MODEL_INSTRUCT",
     "LLM_MODEL_EMBED", "LLM_EMBED_BASE_URL", "LLM_EMBED_API_KEY", "KEYRING_BACKEND", "KEYRING_PASSWORD",
@@ -270,11 +274,11 @@ def load_dotenv(path: Path) -> dict[str, str]:
 
 
 def path_coercion(value: str) -> Path:
-    """Resolve a path; relative paths are anchored at the repository root."""
+    """Resolve a path; relative paths are anchored at HOME_DIR (the repository root)."""
     path = Path(value).expanduser()
 
     if not path.is_absolute():
-        path = ROOT_DIR / path
+        path = HOME_DIR / path
 
     return path.resolve()
 

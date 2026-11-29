@@ -11,7 +11,7 @@
 # (1000: your user's ids, `id -u` / `id -g`), AGENT_DEV_TZ (Europe/Moscow: cron's time
 # zone), AGENT_DEV_POLLING (false; true where file events do not reach the container).
 
-name: fintech2026-dev
+name: comuse-dev
 
 services:
   app:
@@ -20,8 +20,8 @@ services:
       args:
         APP_UID: ${AGENT_DEV_UID:-1000}
         APP_GID: ${AGENT_DEV_GID:-1000}
-    image: fintech2026-agent:dev
-    container_name: fintech2026-dev
+    image: comuse-agent:dev
+    container_name: comuse-dev
     # PID 1 that forwards signals and reaps the reloader's children.
     init: true
     security_opt:
@@ -63,7 +63,7 @@ services:
   #   docker compose -f deploy/compose.dev.yaml run --rm --no-deps web npm install
   web:
     image: node:22-slim
-    container_name: fintech2026-dev-web
+    container_name: comuse-dev-web
     init: true
     security_opt:
       - no-new-privileges:true
@@ -87,3 +87,5 @@ services:
 
 volumes:
   agent-dev-data:
+    # The volume keeps the name it had before the project was called comuse: the data stays.
+    name: fintech2026-dev_agent-dev-data

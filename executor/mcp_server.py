@@ -17,7 +17,7 @@ from executor.registry import ToolRegistry
 from executor.runtime import ExecutorRuntime
 
 
-NAME = "fintech2026-executor"
+NAME = "comuse-executor"
 
 
 def build_server(registry: ToolRegistry, runtime: ExecutorRuntime) -> Server:

@@ -51,7 +51,7 @@ _MAIN_PORTS = (20000, 32767)
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Office agent launcher")
+    parser = argparse.ArgumentParser(description="comuse launcher")
     parser.add_argument("service", nargs="?", choices=START_ORDER, help="run only this service")
     parser.add_argument("--reload", action="store_true", help="restart on code changes (development)")
     args = parser.parse_args()
