@@ -380,3 +380,19 @@ def test_a_csv_in_any_office_encoding_is_read(tmp_path, encoding):
 
     assert read_sheet(path)[1][0][0] == "Ромашка"
     assert "Ромашка" in read_document(path) and "\x00" not in read_document(path)
+
+
+async def test_a_comment_that_reads_like_a_total_leaves_its_row_alone(settings, env):
+    """«в т.ч. НДС 200», «В том числе доставка», «Итого», «Including VAT» in the comment
+    column: 1 row of 50 instead of 5 of 2250 — silently, in a sum of money."""
+    from internal_tools.xlsx.aggregate import Input, aggregate
+
+    _workbook(env / "workspace" / "comment.xlsx", [
+        ["Клиент", "Комментарий", "Сумма"], ["Альфа", "в т.ч. НДС 200", 1000], ["Бета", "В том числе доставка", 500],
+        ["Гамма", "Итого", 400], ["Дельта", "Including VAT", 300], ["Вектор", "", 50],
+    ])
+    ctx = ToolContext(mode="chat", settings=settings, paths=WorkspacePaths(env / "workspace", settings.storage.data_dir))
+
+    out = await aggregate(Input(inputs="comment.xlsx", sum_columns=["Сумма"]), ctx)
+
+    assert (out.rows, out.totals, out.total_rows_skipped) == (5, {"Сумма": 2250}, 0)

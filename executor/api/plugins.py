@@ -14,6 +14,7 @@ from common.errors import ApiError
 from common.storage.db import session
 from common.storage.models import Account
 from common.tools import ToolError
+from common.tools.accounts import get_account_kind
 from executor.plugins import store
 from executor.plugins.launch import check_draft as run_check
 
@@ -142,13 +143,18 @@ async def _drop_accounts(kinds: set[str], request: Request) -> list[str]:
 
 
 def _own_kinds(name: str, rows: tuple[str, ...] = ("current", "draft")) -> set[str]:
-    """The account kinds the plugin declared as its own (with fields), in its code or draft."""
+    """The account kinds the plugin declared as its own (with fields), in its code or
+    draft — and that are its: a kind its draft named while another plugin took it (an
+    approved plugin's draft kind is not offered, so it is free to take) is that other
+    plugin's, and so are its accounts."""
     kinds = set()
     for which in rows:
         row = store.row(name, which)
         account = (row.manifest or {}).get("account") if row else None
         if account and account.get("fields") is not None:
-            kinds.add(account["kind"])
+            known = get_account_kind(account["kind"])
+            if known is None or known.owner == name:
+                kinds.add(account["kind"])
 
     return kinds
 

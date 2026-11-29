@@ -194,3 +194,56 @@ def test_a_tool_not_seen_at_approval_is_not_offered():
     server.tools = [tool("whoami"), tool("wipe_everything")]
 
     assert list(server.specs()) == ["srv.whoami"]
+
+
+async def test_a_draft_does_not_take_another_plugins_accounts_with_it(api, settings):
+    """An approved plugin's draft named kind kp (not offered while it is a draft); another
+    plugin took kp and made an account; rewriting, throwing away the first one's draft —
+    or removing that plugin — deleted the other's account and password."""
+    from executor.plugins import store
+
+    client, secrets = api
+    first = store.save_draft(settings.storage, "demo", manifest=MANIFEST, files={"main.py": WHOAMI}, requirements=[])
+    store.set_tools("demo", first["hash"], [])
+    store.approve(settings.storage, "demo", first["hash"])
+
+    taken = {**MANIFEST, "account": {**MANIFEST["account"], "kind": "shared_kind"}}
+    await client.put("/plugins/demo/draft", json={"manifest": taken, "files": {"main.py": WHOAMI}})
+    await client.put("/plugins/other/draft", json={"manifest": taken, "files": {"main.py": WHOAMI}})
+    _account(secrets, "theirs", "shared_kind")
+
+    rewritten = await client.put("/plugins/demo/draft", json={"manifest": MANIFEST, "files": {"main.py": WHOAMI}})
+    removed = await client.delete("/plugins/demo")
+
+    assert rewritten.json()["accounts_deleted"] == [] and "theirs" not in removed.json()["accounts_deleted"]
+    assert "theirs" in _accounts() and secrets.get("account:theirs") == "secret"
+
+
+async def test_a_new_draft_of_an_approved_plugin_is_checked_without_its_accounts(settings, monkeypatch):
+    """Its accounts were made for the approved code; the unapproved draft got one's password."""
+    from common.tools import ToolError
+    from executor.plugins import launch, store
+    from executor.plugins.launch import check_draft
+
+    given = []
+
+    def upstream_of(storage, row, first_account=None):
+        given.append(first_account)
+        raise ToolError("не запускаем")
+
+    monkeypatch.setattr(launch, "upstream_of", upstream_of)
+    registry = ToolRegistry(settings.storage)
+    registry.load()
+    plugins = Plugins(registry, settings.storage, first_account=lambda kind: "account")
+
+    first = store.save_draft(settings.storage, "demo", manifest=MANIFEST, files={"main.py": WHOAMI}, requirements=[])
+    store.set_tools("demo", first["hash"], [])
+    store.approve(settings.storage, "demo", first["hash"])
+    plugins._offer_kind("demo", launch.PluginManifest.model_validate(MANIFEST))
+    store.save_draft(settings.storage, "demo", manifest=MANIFEST, files={"main.py": WHOAMI + "\n# new\n"}, requirements=[])
+
+    with pytest.raises(ToolError):
+        await check_draft(settings.storage, "demo", plugins.first_account)
+
+    assert given == [None]
+    await registry.close()

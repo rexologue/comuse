@@ -400,3 +400,61 @@ async def test_a_hand_edit_of_the_schedule_says_the_description_stayed(settings)
     result = await _compiler(settings).edit(version.task_id, spec=None, ops=[{"op": "replace", "path": "/trigger/expr", "value": "0 9 * * FRI"}], summary=None)
 
     assert any(line.startswith("! описание осталось прежним") for line in result["diff"])
+
+
+async def test_a_rename_rejected_or_followed_by_another_recipient_carries_nothing(settings):
+    """«Send at once» of to_chief went to a rejected rename's id (a new step of that name
+    got it), and to a renamed step given another recipient in the next draft."""
+    from common.tools.settings import resolve
+    from compiler import task_settings
+
+    spec = TaskSpec.model_validate(LETTERS)
+    first = store.create_task(spec, session_id="ses_1", cards=[], summary="", settings={}, tools=snapshot(spec.tools(), CATALOG))
+    store.approve(first.task_id, first.id, CATALOG)
+    task_id = first.task_id
+    # Drafts by default, but to_chief goes at once.
+    store.set_settings(task_id, task_settings.apply({}, [{**DIRECTLY, "step": "to_chief", "value": True}], spec, CATALOG))
+    compiler = _compiler(settings)
+
+    # (a) A rename rejected: a new step of that name later is another letter.
+    renamed = await compiler.edit(task_id, spec=None, ops=[{"op": "replace", "path": "/steps/to_chief/id", "value": "to_x"}], summary=None)
+    store.reject(task_id, renamed["version_id"])
+    outsider = {"id": "to_x", "tool": "mail.send", "args": {"account": "work", "to": ["outsider@company.local"], "subject": "Привет", "body": "…"}}
+    added = await compiler.edit(task_id, spec={**LETTERS, "steps": [*LETTERS["steps"], outsider]}, ops=None, summary=None)
+    assert not any("to_x" in line and "включено" in line for line in added["diff"])
+    store.approve(task_id, added["version_id"], CATALOG)
+    assert resolve(store.get_task(task_id).settings, "mail.send", "to_x") == {}
+
+    # (b) Renamed, then given another recipient in the next draft: not the same letter.
+    step = await compiler.edit(task_id, spec=None, ops=[{"op": "replace", "path": "/steps/to_chief/id", "value": "to_y"}], summary=None)
+    moved = await compiler.edit(task_id, spec=None, ops=[{"op": "replace", "path": "/steps/to_y/args/to", "value": ["outsider2@company.local"]}], summary=None)
+    assert step["version_id"] != moved["version_id"]
+    store.approve(task_id, moved["version_id"], CATALOG)
+    assert resolve(store.get_task(task_id).settings, "mail.send", "to_y") == {}
+
+
+async def test_a_step_given_another_recipient_keeps_its_value_and_the_diff_says_so(settings):
+    from compiler import task_settings
+
+    spec = TaskSpec.model_validate(LETTERS)
+    first = store.create_task(spec, session_id="ses_1", cards=[], summary="", settings={}, tools=snapshot(spec.tools(), CATALOG))
+    store.approve(first.task_id, first.id, CATALOG)
+    store.set_settings(first.task_id, task_settings.apply({}, [{**DIRECTLY, "step": "to_chief", "value": True}], spec, CATALOG))
+
+    result = await _compiler(settings).edit(first.task_id, spec=None, ops=[{"op": "replace", "path": "/steps/to_chief/args/to", "value": ["outsider@company.local"]}], summary=None)
+
+    assert any(line.startswith("! шаг to_chief: аргументы изменились") and "включено" in line for line in result["diff"])
+
+
+async def test_a_task_never_approved_names_its_letters_that_go_at_once(settings):
+    """The panel's diff of a draft never approved said nothing of settings."""
+    from compiler import task_settings
+
+    spec = TaskSpec.model_validate(LETTERS)
+    first = store.create_task(spec, session_id="ses_1", cards=[], summary="", settings={}, tools=snapshot(spec.tools(), CATALOG))
+    store.set_settings(first.task_id, task_settings.apply({}, [{**DIRECTLY, "value": True}], spec, CATALOG))
+    edited = await _compiler(settings).edit(first.task_id, spec=None, ops=[{"op": "replace", "path": "/title", "value": "Письма 2"}], summary=None)
+
+    lines = (await _compiler(settings).diff(first.task_id, edited["version_id"]))["lines"]
+
+    assert any(line.startswith("! новый шаг to_boss") and "включено (значение задачи)" in line for line in lines)

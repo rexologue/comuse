@@ -101,7 +101,8 @@ async def patch_settings(task_id: str, body: SettingsChanges, request: Request):
     task = store.get_task(task_id)
     catalog = await request.app.state.compiler.catalog()
 
-    settings = task_settings.apply(task.settings or {}, body.changes, [TaskSpec.model_validate(v.spec) for v in _versions(task)], catalog)
+    versions = _versions(task)
+    settings = task_settings.apply(_carried(task, versions), body.changes, [TaskSpec.model_validate(v.spec) for v in versions], catalog)
 
     return await _settings_view(store.set_settings(task_id, settings), request)
 
@@ -111,10 +112,18 @@ async def _settings_view(task, request: Request) -> dict[str, Any]:
     catalog = await request.app.state.compiler.catalog()
     specs = [TaskSpec.model_validate(v.spec) for v in versions]
 
-    view = task_settings.view(task.settings or {}, specs, catalog, [card for v in versions for card in v.cards or []])
+    view = task_settings.view(_carried(task, versions), specs, catalog, [card for v in versions for card in v.cards or []])
 
     # `lines`: the same in words, for the chat to tell the user.
     return {"task_id": task.id, "settings": view, "lines": task_settings.lines(view)}
+
+
+def _carried(task, versions: list) -> dict[str, Any]:
+    """The settings with the renamed steps of the newest version shown under their new ids."""
+    last = versions[-1]
+    renamed = task_settings.carried(store.settings_chain(task.id, TaskSpec.model_validate(last.spec), last.parent_version_id))
+
+    return task_settings.carry(task.settings or {}, renamed)
 
 
 def _versions(task) -> list:

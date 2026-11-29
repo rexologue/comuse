@@ -441,6 +441,19 @@ class AgentLoop:
                 "error": "Пользователь ещё не ответил. Опиши ему действие, закончи ответ и дождись его «да».",
             }
 
+        # A question the user never saw (the turn broke off right after the call, the
+        # model timed out): whatever they wrote next is not a «да» to it.
+        if not history.question_shown(session_id, event.message_id):
+            output = {
+                "status": "error",
+                "error": (
+                    "Вопрос об этом действии пользователю не был показан (ход оборвался): действие не выполнено и "
+                    "закрыто. Если оно нужно — вызови команду заново, чтобы спросить."
+                ),
+            }
+            history.update_trace(event.id, status="declined", result=output)
+            return output
+
         # A question several answers back is not what a «да» now is about: the action was
         # refused or forgotten meanwhile (a no the model read itself closes nothing). It is
         # closed, and asked again if it is still wanted.
@@ -459,10 +472,17 @@ class AgentLoop:
         # not left to it.
         match _no_reading(reply):
             case "refused":
-                return {
+                # Closed: within the next few answers a «да» meant for something else
+                # must not find it waiting. Changed their mind — the model asks anew.
+                output = {
                     "status": "error",
-                    "error": "Пользователь отказался: действие не выполнено. Не делай его; если он захочет иначе — спроси заново.",
+                    "error": (
+                        "Пользователь отказался: действие не выполнено и закрыто. Не делай его; если он передумает — "
+                        "вызови команду заново, чтобы спросить."
+                    ),
                 }
+                history.update_trace(event.id, status="declined", result=output)
+                return output
 
             case "unclear":
                 return {

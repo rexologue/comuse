@@ -68,7 +68,11 @@ def _asking_turn(text: str = "Отправь отчёт начальнику") -
     session_id = history.ensure_session(None, text)
     history.add_message(session_id, "user", text)
 
-    return session_id, history.add_message(session_id, "assistant", "", tool_calls=[_call("mail.send", SEND)])
+    message_id = history.add_message(session_id, "assistant", "", tool_calls=[_call("mail.send", SEND)])
+    # The question the user reads, after the call: a «да» is an answer to it.
+    history.add_message(session_id, "assistant", "Подтверждаете?")
+
+    return session_id, message_id
 
 
 async def test_external_action_waits_for_the_user_then_runs_once(settings):
@@ -121,9 +125,29 @@ async def test_a_no_is_not_a_yes_whatever_the_model_makes_of_it(settings):
 
     assert loop.main.executed == []
 
-    # The latest answer decides: a yes after the no.
+    # A no closes it: a «да» after it — meant, maybe, for something else — runs nothing;
+    # changed their mind, the chat asks again.
     history.add_message(session_id, "user", "ладно, отправляй")
-    assert (await loop._confirm(session_id, {"action_id": asked["action_id"]}))["status"] == "ok"
+    closed = await loop._confirm(session_id, {"action_id": asked["action_id"]})
+    assert closed["status"] == "error" and loop.main.executed == []
+    assert history.get_trace(asked["action_id"]).status == "declined"
+
+
+async def test_a_question_the_user_never_saw_is_not_answered_by_what_they_write(settings):
+    """The call asked, the model timed out before saying anything: «продолжайте» ran it,
+    and an existing file was overwritten."""
+    loop = _loop()
+    session_id = history.ensure_session(None, "Запиши файл")
+    history.add_message(session_id, "user", "Запишите в файл existing.txt текст «новое»")
+    message_id = history.add_message(session_id, "assistant", "", tool_calls=[_call("fs.write", {"path": "existing.txt", "content": "новое", "overwrite": True})])
+
+    asked = await loop._dispatch(session_id, message_id, _call("fs.write", {"path": "existing.txt", "content": "новое", "overwrite": True}), {})
+    history.add_message(session_id, "user", "продолжайте")
+
+    unseen = await loop._confirm(session_id, {"action_id": asked["action_id"]})
+
+    assert unseen["status"] == "error" and "не был показан" in unseen["error"] and loop.main.executed == []
+    assert history.pending_actions(session_id) == []
 
 
 async def test_a_question_long_answered_by_other_things_is_closed(settings):

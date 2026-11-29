@@ -22,7 +22,7 @@ from common.storage.models import TaskVersion
 from common.tools.definition import differences, down, snapshot
 from common.utils import strings_in
 from compiler import prompts, store, task_settings
-from compiler.cards import build_cards, describe_trigger, diff_specs, renames, summarize
+from compiler.cards import build_cards, describe_trigger, diff_specs, summarize
 from compiler.validate import SpecError, validate_spec
 
 
@@ -235,15 +235,17 @@ class Compiler:
 
         # What the user approves is this against what runs now, not against a draft in
         # between: a change built on an earlier one shows both.
-        active = store.active_version(task_id) or base
+        approved = store.active_version(task_id)
+        active = approved or base
         shown = TaskSpec.model_validate(active.spec)
-        saved = store.get_task(task_id).settings or {}
-        # A step this edit renames keeps its own values under the new id at once.
-        current = task_settings.carry(saved, renames(TaskSpec.model_validate(base.spec), spec))
-        notes = task_settings.notes(current, shown, spec, catalog)
+        # What approving it would leave of the settings: worked out, not stored — a rename
+        # rejected later leaves nothing behind.
+        renamed = task_settings.carried(store.settings_chain(task_id, spec, base.id))
+        current = task_settings.carry(store.get_task(task_id).settings or {}, renamed)
+        notes = task_settings.notes(current, shown if approved else None, spec, catalog, renamed)
         # What the new version would run on, as the user has the settings now: the chat
         # says it from this, not from what it was told when the task was made.
-        settings = task_settings.sync(current, spec, catalog, renames(shown, spec))
+        settings = task_settings.sync(current, spec, catalog, renamed)
         diff = diff_specs(shown, spec, catalog, differences(active.tools, tools), notes)
 
         # A→B, then B→A: a draft the same as what runs, nothing in it to approve.
@@ -268,9 +270,6 @@ class Compiler:
             session_id=session_id,
             tools=tools,
         )
-        if current != saved:
-            store.set_settings(task_id, current)
-
         return {
             "task_id": task_id,
             "version_id": version.id,
@@ -296,8 +295,13 @@ class Compiler:
         parent = active if active is not None and active.id != version.id else store.get_version(task_id, version.parent_version_id)
         old, new, catalog = TaskSpec.model_validate(parent.spec), TaskSpec.model_validate(version.spec), await self.catalog()
 
-        # The task's settings are as they are now: what a draft would leave of them.
-        notes = task_settings.notes(store.get_task(task_id).settings or {}, old, new, catalog) if parent is active else []
+        # The task's settings are as they are now: what a draft would leave of them — for a
+        # task never approved too, every letter that would go at once named.
+        notes = []
+        if version.status == "draft":
+            renamed = task_settings.carried(store.settings_chain(task_id, new, version.parent_version_id))
+            current = task_settings.carry(store.get_task(task_id).settings or {}, renamed)
+            notes = task_settings.notes(current, old if active is not None else None, new, catalog, renamed)
 
         return diff_specs(old, new, catalog, differences(parent.tools, version.tools), notes)
 

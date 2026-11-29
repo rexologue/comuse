@@ -320,10 +320,14 @@ async def check_draft(storage: StorageSettings, name: str, first_account: FirstA
         raise ToolError(f"У плагина «{name}» нет черновика")
 
     # Code not approved yet gets an account only of the kind it brings itself — accounts
-    # the person made to try this very draft; never another plugin's, never a mailbox.
+    # the person made to try this very draft, of a plugin never approved; never another
+    # plugin's, never a mailbox, nor those made for the approved code of the same plugin.
     spec = PluginManifest.model_validate(row.manifest).account
     registered = get_account_kind(spec.kind) if spec is not None else None
-    own = spec is not None and spec.fields is not None and registered is not None and registered.owner == name
+    own = (
+        spec is not None and spec.fields is not None and registered is not None and registered.owner == name
+        and store.row(name, "current") is None
+    )
     upstream = await asyncio.to_thread(upstream_of, storage, row, first_account if own else None)
 
     try:

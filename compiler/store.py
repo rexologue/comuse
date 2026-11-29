@@ -11,7 +11,6 @@ from common.storage.models import Task, TaskVersion
 from common.tools.definition import changed
 from common.utils import new_id, utcnow
 from compiler import task_settings
-from compiler.cards import renames
 
 
 def create_task(
@@ -169,6 +168,27 @@ def base_version(task_id: str) -> TaskVersion:
     return version
 
 
+def settings_chain(task_id: str, final: TaskSpec, parent_id: str | None) -> list[TaskSpec]:
+    """The versions a version's step settings are worked out along (task_settings.carried):
+    the active one and it; for a task never approved, every draft it was made from."""
+    task = get_task(task_id)
+
+    with session() as db:
+        if task.current_version_id:
+            active = db.get(TaskVersion, task.current_version_id)
+            return [TaskSpec.model_validate(active.spec), final]
+
+        chain: list[TaskSpec] = []
+        while parent_id:
+            version = db.get(TaskVersion, parent_id)
+            if version is None:
+                break
+            chain.insert(0, TaskSpec.model_validate(version.spec))
+            parent_id = version.parent_version_id
+
+    return [*chain, final]
+
+
 def approve(task_id: str, version_id: str, catalog: dict[str, dict[str, Any]]) -> Task:
     with session() as db:
         task = db.get(Task, task_id)
@@ -182,6 +202,11 @@ def approve(task_id: str, version_id: str, catalog: dict[str, dict[str, Any]]) -
 
         if task.status == "archived":
             raise ApiError(status_code=409, message="Задача в архиве: её версии не одобряются")
+
+        spec = TaskSpec.model_validate(version.spec)
+        # Worked out now, from what the settings refer to: a rename carries a step's own
+        # value only if its arguments are still the same.
+        renamed = task_settings.carried(settings_chain(task_id, spec, version.parent_version_id))
 
         # The user approves the tools the draft shows: one changed since is another task.
         stale = changed(version.tools, TaskSpec.model_validate(version.spec).tools(), catalog)
@@ -204,8 +229,6 @@ def approve(task_id: str, version_id: str, catalog: dict[str, dict[str, Any]]) -
         task.current_version_id = version.id
         # The new version may use other tools: settings follow, the user's values stay, a
         # renamed step's with it.
-        spec = TaskSpec.model_validate(version.spec)
-        renamed = renames(TaskSpec.model_validate(previous.spec), spec) if previous is not None else {}
         task.settings = task_settings.sync(task.settings or {}, spec, catalog, renamed)
         task.title = version.spec.get("title", task.title)
         task.description = version.spec.get("description", task.description)
@@ -242,9 +265,16 @@ def reject(task_id: str, version_id: str, *, chain: bool = False) -> TaskVersion
         # A task never approved, its last draft gone: nothing is left of it to run or to
         # change. It goes to the archive, not to stay a «draft» with no draft.
         task = db.get(Task, task_id)
-        waiting = db.query(TaskVersion).filter(TaskVersion.task_id == task_id, TaskVersion.status == "draft", TaskVersion.id != version_id).count()
+        waiting = db.query(TaskVersion).filter(TaskVersion.task_id == task_id, TaskVersion.status == "draft", TaskVersion.id != version_id).all()
         if task is not None and task.current_version_id is None and not waiting:
             task.status = "archived"
+
+        # Values set for steps only the rejected drafts had go with them: a later step of
+        # that name must not find one waiting.
+        if task is not None and task.settings:
+            kept = [db.get(TaskVersion, task.current_version_id)] if task.current_version_id else []
+            ids = {step.id for v in [*kept, *waiting] if v is not None for step in TaskSpec.model_validate(v.spec).all_steps()}
+            task.settings = task_settings.keep_steps(task.settings, ids)
 
         db.commit()
 

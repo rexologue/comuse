@@ -244,6 +244,34 @@ def _left_out(session_id: str, first_id: int) -> int:
         ) or 0
 
 
+def question_shown(session_id: str, message_id: int | None) -> bool:
+    """Whether the assistant said something to the user after the call that asked (its
+    question), before the user's latest message: a turn that broke off right after the
+    call (the model timed out) asked nothing, and a «продолжайте» is no «да» to it."""
+    if message_id is None:
+        return False
+
+    with session() as db:
+        last_user = (
+            db.query(func.max(ChatMessage.id))
+            .filter(ChatMessage.session_id == session_id, ChatMessage.role == "user")
+            .scalar()
+        )
+        said = (
+            db.query(ChatMessage.id)
+            .filter(
+                ChatMessage.session_id == session_id,
+                ChatMessage.role == "assistant",
+                ChatMessage.id > message_id,
+                ChatMessage.id < (last_user or 0),
+                ChatMessage.content != "",
+            )
+            .first()
+        )
+
+    return said is not None
+
+
 def user_replies_after(session_id: str, message_id: int | None) -> int:
     """How many messages the user wrote since that one."""
     if message_id is None:
@@ -255,6 +283,15 @@ def user_replies_after(session_id: str, message_id: int | None) -> int:
             .filter(ChatMessage.session_id == session_id, ChatMessage.role == "user", ChatMessage.id > message_id)
             .scalar()
         ) or 0
+
+
+def _asked(db, event: TraceEvent) -> bool:
+    """A question about it reached the user: some answer of the assistant's after the call."""
+    return (
+        db.query(ChatMessage.id)
+        .filter(ChatMessage.session_id == event.session_id, ChatMessage.role == "assistant", ChatMessage.id > (event.message_id or 0), ChatMessage.content != "")
+        .first()
+    ) is not None
 
 
 def pending_actions(session_id: str, within: int = 3, refused: Callable[[str], bool] = lambda text: False) -> list[tuple[int, str]]:
@@ -278,7 +315,10 @@ def pending_actions(session_id: str, within: int = 3, refused: Callable[[str], b
             )
             return [row.content or "" for row in rows]
 
-        events = [event for event in events if len(given := answers(event)) <= within and not any(refused(text) for text in given)]
+        events = [
+            event for event in events
+            if len(given := answers(event)) <= within and not any(refused(text) for text in given) and _asked(db, event)
+        ]
 
     return [(event.id, f"«{(event.result or {}).get('preview', {}).get('title') or event.tool}» {truncate(json.dumps(event.args, ensure_ascii=False), 200)}") for event in events]
 

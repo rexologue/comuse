@@ -58,9 +58,9 @@ def sync(
 
 
 def carry(current: dict[str, Any], renamed: dict[str, str]) -> dict[str, Any]:
-    """A new version renamed steps: their own values go to the new ids at once (the old
-    ones stay until a version without them is approved — sync). The panel of a task never
-    approved shows its newest draft, and approving it must not find the value gone."""
+    """Own values under the new ids of renamed steps ({new id: old id}), the old ones kept
+    (sync drops them once a version without them is approved). Not stored at an edit:
+    worked out again whenever needed (carried), so a rejected rename leaves nothing."""
     out = copy.deepcopy(current or {})
 
     for tools in out.values():
@@ -74,13 +74,68 @@ def carry(current: dict[str, Any], renamed: dict[str, str]) -> dict[str, Any]:
     return out
 
 
-def notes(current: dict[str, Any], old: TaskSpec, new: TaskSpec, catalog: dict[str, dict[str, Any]]) -> list[str]:
+def keep_steps(current: dict[str, Any], step_ids: set[str]) -> dict[str, Any]:
+    """The own values of the steps in `step_ids` only; the task's values stay."""
+    out = copy.deepcopy(current or {})
+
+    for tools in out.values():
+        for fields in tools.values():
+            for levels in fields.values():
+                if "steps" in levels:
+                    levels["steps"] = {step: value for step, value in levels["steps"].items() if step in step_ids}
+                    if not levels["steps"]:
+                        del levels["steps"]
+
+    return out
+
+
+def carried(chain: list[TaskSpec]) -> dict[str, str]:
+    """{id in the last version: id its own values are kept under} along `chain` — what the
+    settings refer to first (the active version; for a task never approved, its first
+    draft), then each version made from the one before, the new one last. A step renamed on
+    the way is the same step only if, at the end, its arguments are still those it had
+    under the id its value is kept under: renamed in one draft and given another recipient
+    in the next, it is a letter to someone else and takes the task's value."""
+    if len(chain) < 2:
+        return {}
+
+    final = chain[-1]
+    args = {step.id: (step.args, step.foreach) for step in final.all_steps()}
+    # Each final step: the id it has in the version being walked back to, and its arguments there.
+    pointer = {step_id: step_id for step_id in args}
+    found: dict[str, str] = {}
+
+    for older, newer in reversed(list(zip(chain, chain[1:]))):
+        hop = renames(older, newer)
+        old_args = {step.id: (step.args, step.foreach) for step in older.all_steps()}
+
+        for step_id, at in list(pointer.items()):
+            was = hop.get(at, at)
+            if was not in old_args:
+                del pointer[step_id]
+                continue
+
+            pointer[step_id] = was
+            if was != step_id and old_args[was] == args[step_id]:
+                found[step_id] = was
+            elif was != step_id:
+                found.pop(step_id, None)
+
+    return found
+
+
+def notes(
+    current: dict[str, Any], old: TaskSpec | None, new: TaskSpec, catalog: dict[str, dict[str, Any]], renamed: dict[str, str] | None = None,
+) -> list[str]:
     """What a new version does to the steps' settings, in words, for the diff the user
     approves: an own value that passes to no step while the tool still runs (its work now
-    runs on the task's value), and a step it adds whose value is not the default — a new
-    letter that will be sent at once because the task sends at once."""
-    renamed = renames(old, new)
-    old_steps, new_steps = _steps(old), _steps(new)
+    runs on the task's value), a step it adds whose value is not the default — a new
+    letter that will be sent at once because the task sends at once — and a step whose
+    arguments changed (another recipient) that keeps a value of its own. `old` None: a
+    task never approved — every step is new. `renamed`: carried(), else old→new."""
+    if renamed is None:
+        renamed = renames(old, new) if old is not None else {}
+    old_steps, new_steps = (_steps(old) if old is not None else {}), _steps(new)
     kept = sync(carry(current, renamed), new, catalog, renamed)
     out = []
 
@@ -114,7 +169,22 @@ def notes(current: dict[str, Any], old: TaskSpec, new: TaskSpec, catalog: dict[s
                         "шагу можно задать в настройках задачи до одобрения"
                     )
 
+        # The same step with other arguments (another recipient) keeps its own value.
+        before = {step.id: step.args for step in old.all_steps()} if old is not None else {}
+        for step in new.all_steps():
+            if step.tool != tool or step.id not in before or before[step.id] == step.args:
+                continue
+            for field, prop in properties.items():
+                levels = changed(kept, tool).get(field) or {}
+                own = (levels.get("steps") or {}).get(step.id)
+                if own is not None and own != levels.get("all", prop.get("default")):
+                    out.append(
+                        f"! шаг {step.id}: аргументы изменились, а своё значение «{prop.get('title') or field}» — "
+                        f"{_words(own)} — остаётся у него; проверьте, нужно ли оно с новыми аргументами"
+                    )
+
     return out
+
 
 
 def _words(value: Any) -> str:
