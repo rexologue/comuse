@@ -232,7 +232,7 @@ def llm_history(session_id: str, chars: int) -> list[dict[str, Any]]:
         )
         waiting = pending_actions(session_id)
         if waiting:
-            note += " Ждут ответа пользователя: " + "; ".join(f"action_id {event_id} — {what}" for event_id, what in waiting) + "."
+            note += " Ждут ответа пользователя: " + "; ".join(what for _, what in waiting) + "."
         messages[0] = {**messages[0], "content": f"{note}]\n\n{messages[0]['content']}"}
 
     return messages

@@ -180,3 +180,20 @@ def test_template_syntax_in_the_example_stays_text(tmp_path):
 
     filled = read_document(tmp_path / "out.docx")
     assert "Клиент: Бета" in filled and "Подставьте {{ A1 }} и {% if x %} как есть" in filled
+
+
+@pytest.mark.parametrize("name, fields, says", [("отчёт", [{"name": "a", "description": "", "example": "Альфа"}], "латиница"), ("report", [], "Разметка пуста"), ("report", [{"name": "a", "description": "", "example": "нет такого"}], "не подходит")])
+def test_make_template_says_what_it_would_refuse_before_asking(settings, env, name, fields, says):
+    from docx import Document
+
+    from common.tools import ToolContext
+    from executor.paths import WorkspacePaths
+    from internal_tools.docs.make_template import Input, _before
+
+    document = Document()
+    document.add_paragraph("Клиент: Альфа")
+    document.save(str(env / "workspace" / "ex.docx"))
+    ctx = ToolContext(mode="chat", settings=settings, paths=WorkspacePaths(env / "workspace", settings.storage.data_dir))
+
+    with pytest.raises(ToolError, match=says):
+        _before(Input(example="ex.docx", name=name, fields=fields), ctx)

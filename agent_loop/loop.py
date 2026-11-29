@@ -70,10 +70,26 @@ _NUDGE = "Ты остановился без ответа. Продолжи ра
 
 # A reply that says something is being done, with no call to do it: the turn would end
 # and nothing happen («Записываю файл…» — and no fs.write).
+# «Записываю…», «Хорошо, сохраняю файл.», «Ок, сейчас выполню»: a sentence that starts by
+# saying the work is being done. Only a nudge: the model gets one more step to call the
+# command or to say it will not.
+_SAYS_YES = r"(?:(?:хорошо|ладно|ок|окей|понял|поняла|принято|отлично|да)[,!.]?\s+)*"
 _DOING = re.compile(
-    r"(?:^|[.!?…]\s+|\n)(?:сейчас\s+)?(?:записываю|отправляю|перемещаю|перекладываю|копирую|создаю|читаю|ищу|"
-    r"считаю|запускаю|приступаю|начинаю|делаю|сейчас\s+(?:запишу|отправлю|сделаю|посмотрю|проверю|прочитаю|найду))\b",
+    r"(?:^|[.!?…]\s+|\n)" + _SAYS_YES + r"(?:сейчас\s+|теперь\s+)?"
+    r"(?:записываю|пишу|сохраняю|отправляю|пересылаю|перемещаю|перекладываю|переименовываю|копирую|удаляю|создаю|"
+    r"готовлю|составляю|собираю|читаю|ищу|считаю|запускаю|выполняю|приступаю|начинаю|делаю|"
+    r"(?:сейчас|теперь)\s+(?:запишу|сохраню|отправлю|перешлю|сделаю|выполню|запущу|соберу|составлю|посмотрю|проверю|прочитаю|найду))\b",
     re.IGNORECASE,
+)
+# «Записал файл.», «Готово, отправил.» in a turn that called nothing: said done, not done.
+_DONE = re.compile(
+    r"(?:^|[.!?…]\s+|\n)(?:(?:готово|сделано|хорошо|ок)[,:!.]?\s+)?(?:я\s+)?"
+    r"(?:записал|сохранил|отправил|переслал|переместил|переложил|переименовал|скопировал|удалил|создал)а?\b",
+    re.IGNORECASE,
+)
+_NUDGE_DONE = (
+    "Ты написал, что сделал это, но в этом ходе не вызвал ни одной команды — ничего не сделано. Вызови нужную "
+    "команду сейчас или скажи пользователю честно, что не сделал."
 )
 _NUDGE_DOING = (
     "Ты написал, что делаешь это, но не вызвал ни одной команды — так ничего не произойдёт. Вызови нужную команду "
@@ -141,7 +157,7 @@ class AgentLoop:
 
         # What the user said to the chat's question, if it asked one: the actions it asked
         # about run, or are closed, before the model reads anything.
-        await self._answer_asked(session_id, user_text)
+        ran = await self._answer_asked(session_id, user_text)
 
         query = user_text if len(user_text) >= _SHORT_REPLY_CHARS else f"{history.answered_text(session_id)}\n{user_text}"
         manifests = await self.catalog.select(query, always=history.used_tools(session_id))
@@ -163,6 +179,10 @@ class AgentLoop:
             # «записываю…» and calls nothing, that it forgot to: once more, either way.
             if not tool_calls and not nudged and (not reply["content"] or _DOING.search(reply["content"])):
                 nudged = _NUDGE if not reply["content"] else _NUDGE_DOING
+                continue
+
+            if not tool_calls and not nudged and not ran and not result.tool_events and _DONE.search(reply["content"]):
+                nudged = _NUDGE_DONE
                 continue
 
             # What the client gets is what is stored: the client's copy of the chat must
@@ -400,19 +420,21 @@ class AgentLoop:
         }
 
 
-    async def _answer_asked(self, session_id: str, user_text: str) -> None:
+    async def _answer_asked(self, session_id: str, user_text: str) -> int:
         """The actions the chat asked about, by the user's answer: «да» runs them, «да, и
         больше не спрашивай» runs them and stops asking about those commands here, «нет»
         or anything else closes them — the chat asks again if they are still wanted. A
         question the user never saw (the turn broke off right after the call) answers
-        nothing either. What came of them goes into the chat for the model to tell."""
+        nothing either. What came of them goes into the chat for the model to tell. How
+        many ran."""
         asked = history.waiting_actions(session_id)
         if not asked:
-            return
+            return 0
 
         answer = _answer(user_text)
         shown = [event for event in asked if history.question_shown(session_id, event.message_id)]
         lines = []
+        ran = 0
 
         for event in asked:
             if event not in shown or answer is None or answer == "no":
@@ -441,9 +463,11 @@ class AgentLoop:
                 output = await self._execute(session_id, event.tool, event.args)
 
             history.update_trace(event.id, status="confirmed" if output["status"] == "ok" else output["status"], result=output)
+            ran += 1
             lines.append(f"«{_title(event)}» — {'выполнено' if output['status'] == 'ok' else 'не удалось'}{note}: {_shown(output)}")
 
         history.add_message(session_id, "answer", "\n".join(lines))
+        return ran
 
 
     def _ask_again(self, session_id: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -491,7 +515,10 @@ def _title(event) -> str:
 
 def _shown(output: dict[str, Any]) -> str:
     """The result as the model gets it. A cut one says so where the model looks first: a
-    text read in windows of 20000 and shown 6000 would otherwise go on from 20000."""
+    text read in windows of 20000 and shown 6000 would otherwise go on from 20000. Not the
+    trace's id of an action asked about: nothing for the model to use (the user's answer
+    is handled without it), and it showed up in replies as «(action_id 67)»."""
+    output = {key: value for key, value in output.items() if key != "action_id"}
     text = shrink(output, _RESULT_CHARS)
     if text == json.dumps(output, ensure_ascii=False, default=str):
         return text

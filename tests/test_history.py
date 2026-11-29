@@ -170,4 +170,4 @@ def test_a_question_out_of_sight_is_still_named_when_it_waits(settings):
 
     first = history.llm_history(session_id, chars=12000)[0]["content"]
 
-    assert f"action_id {action} — «Отправить письмо»" in first and "boss@company.local" in first
+    assert "Ждут ответа пользователя: «Отправить письмо»" in first and "boss@company.local" in first and "action_id" not in first

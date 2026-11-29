@@ -57,18 +57,10 @@ class Output(ToolOutput):
     example_context: dict[str, Any]
 
 
-@tool(
-    name="docs.make_template",
-    title="Сделать шаблон из примера",
-    card="Сделать шаблон «{name}» из примера «{example}»",
-    description=(
-        "Create a reusable .docx template from an example report by the given markup: "
-        "`fields` (exact text fragments that vary) become {{ fields }}, `tables` (numbered "
-        "as «Таблица T1» in docs.read) become row loops. Returns the template path, its "
-        "fields and the example's values as a ready context for docs.fill_template."
-    ),
-)
-async def make_template(inp: Input, ctx: ToolContext) -> Output:
+def _before(inp: Input, ctx: ToolContext) -> None:
+    """What the call would be refused for, said before the chat asks «сделать шаблон?»:
+    a name not in Latin, no such example, a template of that name there, markup that
+    does not fit the document — all of it came only after «да»."""
     if not _NAME_RE.match(inp.name):
         raise ToolError("Имя шаблона: латиница в нижнем регистре, цифры и _, например weekly_sales")
 
@@ -79,6 +71,33 @@ async def make_template(inp: Input, ctx: ToolContext) -> Output:
     if not inp.fields and not inp.tables:
         raise ToolError("Разметка пуста: укажите fields или tables — что в примере меняется от раза к разу")
 
+    # Another task may fill this template: replaced only when asked.
+    if not ctx.dry_run and ctx.write_path(f"data:templates/{inp.name}.docx").exists() and not inp.overwrite:
+        raise ToolError(f"Шаблон «{inp.name}» уже есть: дайте другое имя или overwrite=true, чтобы заменить его")
+
+    from docx import Document
+
+    problems = _check(Document(str(source)), inp.fields, inp.tables)
+    if problems:
+        raise ToolError("Разметка не подходит к документу:\n- " + "\n- ".join(problems))
+
+
+@tool(
+    name="docs.make_template",
+    title="Сделать шаблон из примера",
+    card="Сделать шаблон «{name}» из примера «{example}»",
+    description=(
+        "Create a reusable .docx template from an example report by the given markup: "
+        "`fields` (exact text fragments that vary) become {{ fields }}, `tables` (numbered "
+        "as «Таблица T1» in docs.read) become row loops. Returns the template path, its "
+        "fields and the example's values as a ready context for docs.fill_template."
+    ),
+    check=_before,
+)
+async def make_template(inp: Input, ctx: ToolContext) -> Output:
+    await asyncio.to_thread(_before, inp, ctx)
+    source = ctx.read_path(inp.example)
+
     # A dry run leaves data:templates alone: the template goes to the run's own outputs,
     # where it can be looked at (and filled by the next step) all the same.
     if ctx.dry_run:
@@ -86,9 +105,6 @@ async def make_template(inp: Input, ctx: ToolContext) -> Output:
         ctx.log("Пробный запуск: шаблон не сохранён в data:templates, он в результатах запуска")
     else:
         target = ctx.write_path(f"data:templates/{inp.name}.docx")
-        # Another task may fill this template: replaced only when asked.
-        if target.exists() and not inp.overwrite:
-            raise ToolError(f"Шаблон «{inp.name}» уже есть: дайте другое имя или overwrite=true, чтобы заменить его")
         ctx.artifacts.append(ctx.to_ref(target))
 
     result = await asyncio.to_thread(_make, source, target, inp.fields, inp.tables)

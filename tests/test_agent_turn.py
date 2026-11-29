@@ -227,3 +227,17 @@ async def test_a_reply_that_says_it_acts_and_calls_nothing_is_asked_once_more(se
 
     assert result.content == "Готово" and [e["tool"] for e in result.tool_events] == ["fs.list"]
     assert "не вызвал ни одной команды" in loop.llm.chat.seen[1][-1]["content"]
+
+
+async def test_a_reply_that_says_it_did_what_it_did_not_is_asked_once_more(settings):
+    """«Записал файл.» in a turn that called nothing: the user was told it was done."""
+    loop = _loop([
+        {"content": "Хорошо. Записал файл ST4-1/e1.txt.", "tool_calls": []},
+        {"content": "Не записал: сначала нужно ваше «да».", "tool_calls": []},
+    ])
+    session_id = history.ensure_session(None, "Запиши файл")
+
+    result = await loop._turn(session_id, "Запиши файл ST4-1/e1.txt с текстом «е1»")
+
+    assert result.content.startswith("Не записал")
+    assert "ничего не сделано" in loop.llm.chat.seen[1][-1]["content"]
