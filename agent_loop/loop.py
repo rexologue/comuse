@@ -34,43 +34,20 @@ _RESULT_CHARS = 6000
 # turn are chosen by what it answers too.
 _SHORT_REPLY_CHARS = 80
 
-# An answer that starts with a no is not a yes, whatever the model makes of it. Whether
-# the rest of it takes the no back («не вопрос, давай», «нет, только первое») is not
-# left to the model either: the user is asked again, about this action by name.
-# How many of the user's messages after a question may still answer it: «нет, только
-# первое» → «отправить первое?» → «да», or a «да, делай то» after a couple of long
-# messages. Older, the «да» is about something else.
-_ANSWER_WITHIN = 3
-
-_NO_WORDS = {
-    "нет", "не", "неа", "ни", "отмена", "отменить", "отмени", "отменяй", "стоп", "стой", "стойте", "погоди", "подожди",
-    "подождите", "отбой", "хватит", "no", "nope", "cancel", "stop", "wait",
+# The user's answer to the chat's question about actions, read by the code, not the
+# model: «да» (or the buttons' «Да»), «да, и больше не спрашивай», «нет». Anything else
+# answers nothing: the actions are closed and the chat asks again if they are wanted —
+# never a guess at what «не вопрос, давай» or «нет, только первое» meant.
+_YES = {
+    "да", "ага", "угу", "ок", "окей", "ok", "okay", "yes", "y", "конечно", "подтверждаю", "согласен", "согласна",
+    "давай", "давайте", "делай", "отправляй", "пиши", "записывай", "выполняй", "да давай", "да конечно",
+    "да отправляй", "да делай", "да подтверждаю", "да пожалуйста",
 }
-
-# Plain no's that start otherwise: «да нет, спасибо», «я передумал», «лучше не надо».
-_NO_SAYINGS = re.compile(
-    r"^\W*(да\s+нет|я\s+передумал\w*|передумал\w*|давай(те)?\s+не\s+будем|лучше\s+не\s+(надо|стоит)|пожалуй,?\s+нет|"
-    r"конечно,?\s+нет|никак\s+нет)\b"
-)
-
-# What a plain no may carry besides the no itself: «Нет, не надо», «да нет, спасибо»,
-# «ни в коем случае».
-_NO_FILLER = _NO_WORDS | {
-    "надо", "нужно", "стоит", "сейчас", "пока", "спасибо", "ну", "да", "же", "уж", "в", "коем", "случае",
-    "никак", "никогда", "пожалуйста", "лучше", "это", "этого", "так", "not", "thanks", "now", "я", "передумал",
-    "передумала", "давай", "давайте", "будем", "пожалуй", "конечно",
+_NO = {
+    "нет", "no", "n", "не надо", "не нужно", "отмена", "отмени", "стоп", "не отправляй", "не делай", "не пиши",
+    "не записывай", "нет спасибо", "не согласен", "не согласна", "не подтверждаю", "нет не надо",
 }
-
-# Yeses that start with a no.
-_YES_SAYINGS = re.compile(
-    r"^\W*(не\s+вопрос|нет\s+проблем|не\s+возражаю|не\s+против|ничего\s+не\s+имею\s+против|нет\s+возражений|не\s+откажусь)\b"
-)
-
-# «не отправляй», «не делайте»: a no to the action itself, whatever follows.
-_NO_IMPERATIVE = re.compile(r"^(не|нет)\s+\w+(й|йте|и|ите|ь|ьте)$")
-
-# …except the ones that urge it on: «не забудь приложить», «не тяни».
-_GO_ON = {"забудь", "забудьте", "тяни", "тяните", "медли", "медлите", "переживай", "волнуйся", "бойся", "стесняйся"}
+_ALWAYS = re.compile(r"^да\b.*\bбольше не спрашивай")
 
 _CUT = (
     "Результат длиннее, чем помещается, и сокращён: помеченного «обрезано» ты не видел, не говори, что прочитал "
@@ -161,6 +138,10 @@ class AgentLoop:
             content = LLMNotConfigured("chat").message
             history.add_message(session_id, "assistant", content)
             return TurnResult(session_id=session_id, content=content)
+
+        # What the user said to the chat's question, if it asked one: the actions it asked
+        # about run, or are closed, before the model reads anything.
+        await self._answer_asked(session_id, user_text)
 
         query = user_text if len(user_text) >= _SHORT_REPLY_CHARS else f"{history.answered_text(session_id)}\n{user_text}"
         manifests = await self.catalog.select(query, always=history.used_tools(session_id))
@@ -283,7 +264,7 @@ class AgentLoop:
 
         while True:
             messages = [{"role": "system", "content": system_prompt(datetime.now().astimezone(), collect(manifests, "agent"))}]
-            messages += history.llm_history(session_id, chars, within=_ANSWER_WITHIN, refused=lambda text: _no_reading(text) == "refused") + extra
+            messages += history.llm_history(session_id, chars) + extra
 
             try:
                 return await self._complete(messages, tools)
@@ -330,9 +311,6 @@ class AgentLoop:
         if not isinstance(args, dict):
             return {"status": "error", "error": "Аргументы должны быть объектом"}
 
-        if name == "action_confirm":
-            return await self._confirm(session_id, args)
-
         if name == "action_ask_again":
             return self._ask_again(session_id, args)
 
@@ -360,7 +338,7 @@ class AgentLoop:
             return output
 
         # Asking first is the chat's rule, not the executor's: the user is right here. The
-        # call waits in the trace until action_confirm. A command that does not say it is
+        # call waits in the trace for the user's answer. A command that does not say it is
         # harmless (confirm=False) asks, unless the user let this chat stop asking about it.
         if self._needs_asking(session_id, manifest):
             return await self._ask_first(session_id, message_id, manifest, args)
@@ -405,115 +383,67 @@ class AgentLoop:
         trace_id = history.add_trace(session_id, message_id, manifest["name"], args, output, "needs_approval")
 
         if manifest.get("confirm") == "always":
-            options = "При «да» вызови action_confirm с этим action_id. Эта команда спрашивает каждый раз."
+            options = "Эта команда спрашивает каждый раз."
         else:
-            options = (
-                f"Предложи ответить «да» или «да, и больше не спрашивай про «{manifest['title']}» в этом чате». "
-                "При «да» вызови action_confirm с этим action_id; при втором ответе — ещё и с remember=true. "
-                "remember=true — только если пользователь сам так сказал."
-            )
+            options = f"Можно ответить и «да, и больше не спрашивай» — тогда про «{manifest['title']}» в этом чате больше не спрошу."
 
         return {
             **output,
             "action_id": trace_id,
             "next": (
-                "Действие ещё НЕ выполнено: не говори, что оно сделано (записано, отправлено, создано), — "
-                f"опиши, что будет сделано, и спроси согласие. {options} "
-                "Шаги, которые имеют смысл только после этого действия, до ответа пользователя не делай — "
-                "сделай их после action_confirm."
+                "Действие ещё НЕ выполнено: не говори, что оно сделано (записано, отправлено, создано), — опиши "
+                f"его и спроси согласие: пользователь ответит «да» или «нет». {options} Подтверждаешь не ты: ответ "
+                "пользователя обработает система и скажет тебе, что выполнено. Одно «да» выполнит все действия, о "
+                "которых ты спросил в этом ответе: если пользователю может понадобиться только часть — спроси об "
+                "одном действии за раз. Шаги, которые имеют смысл только после этого действия, сейчас не делай."
             ),
         }
 
 
-    async def _confirm(self, session_id: str, args: dict[str, Any]) -> dict[str, Any]:
-        action_id = args.get("action_id")
-        event = history.get_trace(int(action_id)) if action_id is not None else None
+    async def _answer_asked(self, session_id: str, user_text: str) -> None:
+        """The actions the chat asked about, by the user's answer: «да» runs them, «да, и
+        больше не спрашивай» runs them and stops asking about those commands here, «нет»
+        or anything else closes them — the chat asks again if they are still wanted. A
+        question the user never saw (the turn broke off right after the call) answers
+        nothing either. What came of them goes into the chat for the model to tell."""
+        asked = history.waiting_actions(session_id)
+        if not asked:
+            return
 
-        if event is None or event.session_id != session_id or event.status != "needs_approval":
-            return {"status": "error", "error": "Нет действия, ожидающего подтверждения, с таким action_id"}
+        answer = _answer(user_text)
+        shown = [event for event in asked if history.question_shown(session_id, event.message_id)]
+        lines = []
 
-        # The user's yes is a message of theirs after the question, not the model's word for
-        # it: text the model has read (a letter, a document) cannot confirm on their behalf.
-        reply = history.user_reply_after(session_id, event.message_id)
-        if reply is None:
-            return {
-                "status": "error",
-                "error": "Пользователь ещё не ответил. Опиши ему действие, закончи ответ и дождись его «да».",
-            }
+        for event in asked:
+            if event not in shown or answer is None or answer == "no":
+                why = (
+                    "вопрос о нём не был показан" if event not in shown
+                    else "пользователь ответил «нет»" if answer == "no"
+                    else "ответ пользователя — не «да» и не «нет»"
+                )
+                history.update_trace(event.id, status="declined", result={"status": "declined", "why": why})
+                lines.append(f"«{_title(event)}» — не выполнено ({why}); нужно — вызови команду заново, чтобы спросить")
+                continue
 
-        # A question the user never saw (the turn broke off right after the call, the
-        # model timed out): whatever they wrote next is not a «да» to it.
-        if not history.question_shown(session_id, event.message_id):
-            output = {
-                "status": "error",
-                "error": (
-                    "Вопрос об этом действии пользователю не был показан (ход оборвался): действие не выполнено и "
-                    "закрыто. Если оно нужно — вызови команду заново, чтобы спросить."
-                ),
-            }
-            history.update_trace(event.id, status="declined", result=output)
-            return output
+            note = ""
+            if answer == "always":
+                manifest = (await self.catalog.manifests()).get(event.tool) or {}
+                # A command that asks every time (mail, tasks) cannot be let off.
+                if manifest.get("confirm") is True:
+                    self._consent.setdefault(session_id, set()).add(event.tool)
+                    note = "; больше в этом чате об этой команде не спрашиваю"
+                else:
+                    note = "; об этой команде спрашиваю каждый раз — не отключается"
 
-        # A question several answers back is not what a «да» now is about: the action was
-        # refused or forgotten meanwhile (a no the model read itself closes nothing). It is
-        # closed, and asked again if it is still wanted.
-        if history.user_replies_after(session_id, event.message_id) > _ANSWER_WITHIN:
-            output = {
-                "status": "error",
-                "error": (
-                    "Вопрос об этом действии задан давно, ответ пользователя был не на него: действие не выполнено и "
-                    "закрыто. Если пользователь хочет его сейчас — вызови команду заново, чтобы спросить."
-                ),
-            }
-            history.update_trace(event.id, status="declined", result=output)
-            return output
-
-        # Whether the answer is a yes is the model's reading; one that starts with a no is
-        # not left to it.
-        match _no_reading(reply):
-            case "refused":
-                # Closed: within the next few answers a «да» meant for something else
-                # must not find it waiting. Changed their mind — the model asks anew.
-                output = {
-                    "status": "error",
-                    "error": (
-                        "Пользователь отказался: действие не выполнено и закрыто. Не делай его; если он передумает — "
-                        "вызови команду заново, чтобы спросить."
-                    ),
-                }
-                history.update_trace(event.id, status="declined", result=output)
-                return output
-
-            case "unclear":
-                return {
-                    "status": "error",
-                    "error": (
-                        f"Действие не выполнено: ответ пользователя «{shrink(reply, 200)}» начинается с «нет»/«не», и по нему "
-                        "нельзя наверняка понять, согласие ли это именно на это действие. Это не отказ и не согласие: не "
-                        "говори пользователю, что он отказался. Спроси его ещё раз прямо про это действие — назови его "
-                        "(кому письмо, какой файл) — и дождись короткого «да» или «нет». Если действий несколько, спроси "
-                        "про каждое отдельно."
-                    ),
-                }
-
-        note = None
-        if args.get("remember") is True:
-            manifest = (await self.catalog.manifests()).get(event.tool) or {}
-
-            # A command that asks every time (sending mail) cannot be let off.
-            if manifest.get("confirm") is True:
-                self._consent.setdefault(session_id, set()).add(event.tool)
+            if event.tool.startswith("meta:"):
+                output = await meta_tools.call(self.main, session_id, event.tool.removeprefix("meta:"), event.args)
             else:
-                note = "Эта команда спрашивает каждый раз: не обещай пользователю, что больше не спросишь"
+                output = await self._execute(session_id, event.tool, event.args)
 
-        if event.tool.startswith("meta:"):
-            output = await meta_tools.call(self.main, session_id, event.tool.removeprefix("meta:"), event.args)
-        else:
-            output = await self._execute(session_id, event.tool, event.args)
+            history.update_trace(event.id, status="confirmed" if output["status"] == "ok" else output["status"], result=output)
+            lines.append(f"«{_title(event)}» — {'выполнено' if output['status'] == 'ok' else 'не удалось'}{note}: {_shown(output)}")
 
-        history.update_trace(event.id, status="confirmed" if output["status"] == "ok" else output["status"], result=output)
-
-        return {**output, "note": note} if note else output
+        history.add_message(session_id, "answer", "\n".join(lines))
 
 
     def _ask_again(self, session_id: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -542,29 +472,21 @@ class AgentLoop:
         return {key: value for key, value in response.items() if value not in (None, [], {}) or key == "output"}
 
 
-def _no_reading(reply: str) -> str | None:
-    """«refused» — a plain no; «unclear» — starts with a no but says more; None — no no
-    at the start, the model's reading of it stands."""
-    text = reply.lower().replace("ё", "е").strip()
-    if _YES_SAYINGS.match(text):
-        return None
+def _answer(text: str) -> str | None:
+    """«yes», «always», «no» — or None: not an answer to the question."""
+    words = " ".join(re.findall(r"[\w+-]+", text.lower().replace("ё", "е")))
+    if _ALWAYS.match(words):
+        return "always"
+    if words in _YES:
+        return "yes"
+    if words in _NO:
+        return "no"
+    return None
 
-    # «нееет» is «нет».
-    words = [re.sub(r"(\w)\1+", r"\1", word) for word in re.findall(r"\w+", text)]
-    if not words or (words[0] not in _NO_WORDS and not _NO_SAYINGS.match(text)):
-        return None
 
-    if all(word in _NO_FILLER for word in words):
-        return "refused"
-
-    # «не отправляй пока» — a no to the action; «не трогай файл, отправь письмо» says
-    # more than one thing, and is asked again.
-    clauses = [part for part in re.split(r"[,;.!?]|\s(?:а|но)\s", text) if part.strip()]
-    first = clauses[0].split()[:2] if clauses else []
-    if len(clauses) == 1 and _NO_IMPERATIVE.match(" ".join(first)) and first[-1] not in _GO_ON:
-        return "refused"
-
-    return "unclear"
+def _title(event) -> str:
+    preview = (event.result or {}).get("preview") or {}
+    return preview.get("title") or event.tool
 
 
 def _shown(output: dict[str, Any]) -> str:

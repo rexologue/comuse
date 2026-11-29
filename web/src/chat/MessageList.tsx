@@ -15,7 +15,7 @@ export function MessageList({ messages, trace }: { messages: ChatMessage[]; trac
     <>
       {messages.map((message) => {
         // Raw tool results: their command row already shows them.
-        if (message.role === "tool") return null;
+        if (message.role === "tool" || message.role === "answer") return null;
 
         if (message.role === "user") return <UserBubble key={message.id} text={message.content} />;
 

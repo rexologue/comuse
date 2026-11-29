@@ -7,7 +7,9 @@ import imaplib
 import mimetypes
 import re
 import smtplib
+import socket
 import ssl
+import time
 from datetime import date
 from email import message_from_bytes, policy
 from email.header import decode_header, make_header
@@ -632,7 +634,7 @@ class _imap:
         security = connection_security(self.config, "imap")
         port = int(self.config.get("imap_port") or _DEFAULT_PORTS["imap"][security])
 
-        try:
+        def connect() -> imaplib.IMAP4:
             if security == "ssl":
                 self.conn = imaplib.IMAP4_SSL(host, port, ssl_context=ssl.create_default_context(), timeout=_TIMEOUT_SEC)
             else:
@@ -641,13 +643,13 @@ class _imap:
                     self.conn.starttls(ssl_context=ssl.create_default_context())
 
             self.conn.login(self.config.get("username") or self.config["email"], self.secret)
+            return self.conn
+
+        try:
+            return _with_retry(connect, lambda: _close(getattr(self, "conn", None)))
 
         except (imaplib.IMAP4.error, OSError) as e:
-            # __exit__ does not run when __enter__ fails: the socket is closed here.
-            _close(getattr(self, "conn", None))
             raise ToolError(f"Не удалось войти в IMAP {host}:{port} ({security}): {e}") from e
-
-        return self.conn
 
 
     def __exit__(self, kind, error, trace) -> None:
@@ -675,7 +677,7 @@ class _smtp:
         port = int(self.config.get("smtp_port") or _DEFAULT_PORTS["smtp"][security])
         context = ssl.create_default_context()
 
-        try:
+        def connect() -> smtplib.SMTP:
             if security == "ssl":
                 self.conn = smtplib.SMTP_SSL(host, port, context=context, timeout=_TIMEOUT_SEC)
             else:
@@ -687,12 +689,13 @@ class _smtp:
             self.conn.ehlo_or_helo_if_needed()
             if self.conn.has_extn("auth"):
                 self.conn.login(self.config.get("username") or self.config["email"], self.secret)
+            return self.conn
+
+        try:
+            return _with_retry(connect, lambda: _close(getattr(self, "conn", None)))
 
         except (smtplib.SMTPException, OSError) as e:
-            _close(getattr(self, "conn", None))
             raise ToolError(f"Не удалось войти в SMTP {host}:{port} ({security}): {e}") from e
-
-        return self.conn
 
 
     def __exit__(self, *exc) -> None:
@@ -701,6 +704,35 @@ class _smtp:
 
         except (smtplib.SMTPException, OSError):
             pass
+
+
+# A connection the network dropped while it was being opened (a TLS handshake cut short,
+# a reset): tried again, twice, a moment later. Not a refused login (the password is
+# wrong every time) and not a timeout (a server that hangs would hang three times).
+_CONNECT_TRIES = 3
+_RETRY_PAUSE_SEC = 0.5
+
+
+def _dropped(error: BaseException) -> bool:
+    if isinstance(error, (TimeoutError, socket.timeout)):
+        return False
+
+    return isinstance(error, (imaplib.IMAP4.abort, smtplib.SMTPServerDisconnected, ConnectionError, ssl.SSLEOFError)) or (
+        isinstance(error, ssl.SSLError) and "EOF" in str(error)
+    )
+
+
+def _with_retry(connect, close):
+    for attempt in range(_CONNECT_TRIES):
+        try:
+            return connect()
+
+        except (imaplib.IMAP4.error, smtplib.SMTPException, OSError) as e:
+            # __exit__ does not run when __enter__ fails: the socket is closed here.
+            close()
+            if attempt == _CONNECT_TRIES - 1 or not _dropped(e):
+                raise
+            time.sleep(_RETRY_PAUSE_SEC * (attempt + 1))
 
 
 def _close(conn) -> None:

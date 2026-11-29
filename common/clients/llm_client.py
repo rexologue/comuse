@@ -21,6 +21,10 @@ _RETRY_BACKOFF_SEC = 1.0
 _MODES = ("json_schema", "json_object", "plain")
 _LAST_MODE = len(_MODES) - 1
 
+# A reply cut at the server's length limit is continued this many times at most.
+_CONTINUE_TIMES = 24
+_CUT_NOTE = "\n\n[ответ оборван: сервер модели ограничивает длину ответа]"
+
 
 @dataclass(slots=True, frozen=True)
 class Sampling:
@@ -74,6 +78,8 @@ class LLMClient:
 
         # Index into _MODES of the structured-output mode that last worked per model.
         self._structured_mode: dict[str, int] = {}
+        # Models whose server refused to continue a cut reply (_continued).
+        self._no_continue: set[str] = set()
 
 
     @property
@@ -135,21 +141,55 @@ class LLMClient:
         if response_format is not None:
             body["response_format"] = response_format
 
-        data = await self._send("POST", self.route, json_body=body)
+        message, finish = _choice(await self._send("POST", self.route, json_body=body))
 
-        try:
-            message = data["choices"][0]["message"]
-
-        except (KeyError, IndexError, TypeError) as e:
-            raise ApiError(
-                status_code=502,
-                message="Unexpected chat completion structure",
-                details={"response": truncate(data, 1000)},
-            ) from e
+        # The reply hit the server's length limit (one server cut every reply at 256
+        # tokens, whatever max_tokens said): it is asked to go on from where it stopped.
+        if finish == "length" and not message.get("tool_calls"):
+            message = await self._continued(body, message)
 
         message["content"] = strip_think(message.get("content") or "")
 
         return message
+
+
+    async def _continued(self, body: dict[str, Any], message: dict[str, Any]) -> dict[str, Any]:
+        """The cut reply, completed: the server continues the assistant's own unfinished
+        message (vLLM, SGLang: continue_final_message), up to _CONTINUE_TIMES more parts.
+        Not under a JSON grammar, which would start a new object: the JSON text goes on as
+        text. A server that cannot continue a message gets the reply marked as cut."""
+        model = body["model"]
+        text = message.get("content") or ""
+        log.warning("reply of %s was cut at the length limit, continuing it", model)
+
+        for _ in range(_CONTINUE_TIMES):
+            if model in self._no_continue:
+                break
+
+            follow = {key: value for key, value in body.items() if key != "response_format"}
+            follow.update(
+                messages=[*body["messages"], {"role": "assistant", "content": text}],
+                continue_final_message=True,
+                add_generation_prompt=False,
+            )
+
+            try:
+                part, finish = _choice(await self._send("POST", self.route, json_body=follow))
+
+            except ApiError as e:
+                if e.status_code in (400, 422):
+                    log.warning("%s cannot continue a reply (%s): cut replies stay cut", model, e.message)
+                    self._no_continue.add(model)
+                    break
+                raise
+
+            text += part.get("content") or ""
+            if part.get("tool_calls"):
+                return {**message, "content": text, "tool_calls": part["tool_calls"]}
+            if finish != "length":
+                return {**message, "content": text}
+
+        return {**message, "content": text + _CUT_NOTE}
 
 
     async def embed(self, texts: list[str], *, model: str) -> list[list[float]]:
@@ -312,6 +352,19 @@ class LLMClient:
         text = text.replace(self.base_url.rstrip("/"), "‹адрес›")
 
         return text.replace(host, "‹адрес›") if host else text
+
+
+def _choice(data: Any) -> tuple[dict[str, Any], str | None]:
+    try:
+        choice = data["choices"][0]
+        return choice["message"], choice.get("finish_reason")
+
+    except (KeyError, IndexError, TypeError) as e:
+        raise ApiError(
+            status_code=502,
+            message="Unexpected chat completion structure",
+            details={"response": truncate(data, 1000)},
+        ) from e
 
 
 def is_recursive(schema: dict[str, Any]) -> bool:

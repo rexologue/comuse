@@ -6,7 +6,7 @@ import asyncio
 import re
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from common.tools import ToolContext, ToolError, ToolInput, ToolOutput, tool
 from common.tools.refs import FileRefs, file_refs
@@ -28,16 +28,47 @@ _TOTAL_SURE = re.compile(
     r"|^\s*(?:в\s+т\.?\s*ч\.?|в\s+том\s+числе|including)\b",
     re.IGNORECASE,
 )
+# How many of the left-out total rows are named in the output.
+_SKIPPED_SHOWN = 20
 _TOTAL_MAYBE = re.compile(_WORD + r"(?:\s*:\s*\S|\s+(?:по|за|for|of)\b)", re.IGNORECASE)
+
+
+class Where(BaseModel):
+    """One condition on a row; text is compared without regard to case and extra spaces."""
+    column: str = Field(description="Колонка")
+    equals: str | None = Field(default=None, description="Значение равно этому")
+    not_equals: str | None = Field(default=None, description="Значение не равно этому")
+    contains: str | None = Field(default=None, description="Значение содержит этот текст")
+
+    @model_validator(mode="after")
+    def _one(self):
+        given = [name for name in ("equals", "not_equals", "contains") if getattr(self, name) is not None]
+        if len(given) != 1:
+            raise ValueError(f"в условии по «{self.column}» нужно ровно одно из equals, not_equals, contains")
+        return self
+
+
+    def holds(self, row: dict[str, Any]) -> bool:
+        value = _key(row.get(self.column)).casefold() if row.get(self.column) not in (None, "") else ""
+        if self.equals is not None:
+            return value == _key(self.equals).casefold()
+        if self.not_equals is not None:
+            return value != _key(self.not_equals).casefold()
+        return _key(self.contains).casefold() in value
 
 
 class Input(ToolInput):
     inputs: FileRefs
+    where: list[Where] = Field(
+        default_factory=list,
+        description="Считать только строки, где выполнены все условия, например [{\"column\": \"Статус\", \"equals\": \"не оплачен\"}]",
+    )
     sum_columns: list[str] = Field(default_factory=list, description="Колонки, которые нужно просуммировать")
     group_by: str | None = Field(default=None, description="Колонка для группировки (например, Клиент)")
     top_n: int | None = Field(default=None, ge=1, description="Оставить N групп с наибольшей суммой первой из sum_columns")
     sheet: str | None = Field(default=None, description="Лист; по умолчанию первый")
     header_row: int = Field(default=1, ge=1, description="Номер строки с заголовками (если над таблицей есть название)")
+    skip_totals: bool = Field(default=True, description="Не считать строки итогов самой таблицы («Итого», «Всего»); какие исключены — в skipped_rows")
 
 
 class Group(BaseModel):
@@ -51,8 +82,11 @@ class Output(ToolOutput):
     rows: int
     totals: dict[str, float]
     groups: list[Group]
-    # Rows of totals the tables had («Итого»): left out of the sums.
+    # Rows of totals the tables had («Итого»): left out of the sums, and which they were.
     total_rows_skipped: int = 0
+    skipped_rows: list[str] = Field(default_factory=list)
+    # Rows the `where` conditions left out.
+    rows_filtered_out: int = 0
 
 
 @tool(
@@ -62,7 +96,8 @@ class Output(ToolOutput):
     description=(
         "Compute exact totals over the rows of one or more spreadsheets: row count, sums of columns, "
         "optional group-by with per-group counts and sums, optional top-N groups. Rows of totals the table has "
-        "(«Итого», «Всего») are left out. Use this for any numbers in a report instead of asking the LLM to add them up."
+        "(«Итого», «Всего») are left out and listed in skipped_rows (skip_totals=false counts them). `where` keeps only "
+        "the rows that match (e.g. status «не оплачен»). Use this for any numbers in a report instead of asking the LLM to add them up."
     ),
     confirm=False,
 )
@@ -71,9 +106,10 @@ async def aggregate(inp: Input, ctx: ToolContext) -> Output:
     if not paths:
         raise ToolError("Нет файлов для подсчёта")
 
-    wanted = [*inp.sum_columns, *([inp.group_by] if inp.group_by else [])]
+    wanted = [*inp.sum_columns, *([inp.group_by] if inp.group_by else []), *(w.column for w in inp.where)]
     rows: list[dict[str, Any]] = []
-    skipped = 0
+    skipped: list[str] = []
+    filtered = 0
     sources: list[tuple[str, list[dict[str, Any]]]] = []
 
     for path in paths:
@@ -87,9 +123,12 @@ async def aggregate(inp: Input, ctx: ToolContext) -> Output:
         if file_rows and missing:
             raise ToolError(f"В `{ctx.to_ref(path)}` нет колонок {missing}; есть: {header}")
 
-        # A file's totals add up its own rows.
-        kept = _without_totals(file_rows, inp.group_by, inp.sum_columns)
-        skipped += len(file_rows) - len(kept)
+        # A file's totals add up its own rows, before any filter: «Итого» has no status.
+        kept = _without_totals(file_rows, inp.group_by, inp.sum_columns) if inp.skip_totals else file_rows
+        skipped += [_label(row) for row in file_rows if not any(row is k for k in kept)]
+        matching = [row for row in kept if all(w.holds(row) for w in inp.where)]
+        filtered += len(kept) - len(matching)
+        kept = matching
         rows += kept
         sources.append((ctx.to_ref(path), kept))
 
@@ -132,7 +171,15 @@ async def aggregate(inp: Input, ctx: ToolContext) -> Output:
         if inp.top_n:
             groups = groups[: inp.top_n]
 
-    return Output(files=len(paths), rows=len(rows), totals=totals, groups=groups, total_rows_skipped=skipped)
+    return Output(
+        files=len(paths),
+        rows=len(rows),
+        totals=totals,
+        groups=groups,
+        total_rows_skipped=len(skipped),
+        skipped_rows=skipped[:_SKIPPED_SHOWN],
+        rows_filtered_out=filtered,
+    )
 
 
 def _read_rows(path, sheet: str | None, header_row: int) -> tuple[list[str], list[dict[str, Any]]]:

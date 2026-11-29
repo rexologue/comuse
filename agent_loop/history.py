@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 from datetime import timedelta
-from typing import Any, Callable
+from typing import Any
 
 from sqlalchemy import func
 
@@ -132,9 +132,7 @@ def add_message(
         return message.id
 
 
-def llm_history(
-    session_id: str, chars: int, *, within: int = 3, refused: Callable[[str], bool] = lambda text: False,
-) -> list[dict[str, Any]]:
+def llm_history(session_id: str, chars: int) -> list[dict[str, Any]]:
     """The latest messages within `chars` characters as OpenAI messages, never starting
     mid tool-exchange. Counted in characters, not messages: three long letters fill a
     model's context as much as a hundred short replies. The current turn always stays
@@ -178,6 +176,12 @@ def llm_history(
         unanswered.clear()
 
     for row in rows:
+        if row.role == "answer":
+            # What came of the actions the user answered «да» or «нет» to (loop._answer_asked).
+            answer = {"role": "assistant", "content": f"[Ответ пользователя на вопрос о действиях обработан] {row.content}"}
+            (deferred if unanswered else messages).append(answer)
+            continue
+
         if row.role == "notice":
             notice = {"role": "assistant", "content": f"[Сообщение задачи, не мои слова] {row.content}"}
             (deferred if unanswered else messages).append(notice)
@@ -226,7 +230,7 @@ def llm_history(
             "ссылается на то, чего здесь нет, не говори, что этого не было, — скажи, что начало разговора тебе "
             "не видно, и попроси повторить."
         )
-        waiting = pending_actions(session_id, within=within, refused=refused)
+        waiting = pending_actions(session_id)
         if waiting:
             note += " Ждут ответа пользователя: " + "; ".join(f"action_id {event_id} — {what}" for event_id, what in waiting) + "."
         messages[0] = {**messages[0], "content": f"{note}]\n\n{messages[0]['content']}"}
@@ -272,56 +276,26 @@ def question_shown(session_id: str, message_id: int | None) -> bool:
     return said is not None
 
 
-def user_replies_after(session_id: str, message_id: int | None) -> int:
-    """How many messages the user wrote since that one."""
-    if message_id is None:
-        return 0
-
+def waiting_actions(session_id: str) -> list[TraceEvent]:
+    """The actions the chat asked about and the user has not answered yet: every user
+    message answers them (agent_loop/loop.py), so there are only ever those of the last
+    question."""
     with session() as db:
         return (
-            db.query(func.count(ChatMessage.id))
-            .filter(ChatMessage.session_id == session_id, ChatMessage.role == "user", ChatMessage.id > message_id)
-            .scalar()
-        ) or 0
-
-
-def _asked(db, event: TraceEvent) -> bool:
-    """A question about it reached the user: some answer of the assistant's after the call."""
-    return (
-        db.query(ChatMessage.id)
-        .filter(ChatMessage.session_id == event.session_id, ChatMessage.role == "assistant", ChatMessage.id > (event.message_id or 0), ChatMessage.content != "")
-        .first()
-    ) is not None
-
-
-def pending_actions(session_id: str, within: int = 3, refused: Callable[[str], bool] = lambda text: False) -> list[tuple[int, str]]:
-    """The chat's actions the user may still be answering: asked no more than `within`
-    of their messages ago (agent_loop/loop.py, _ANSWER_WITHIN), and not refused by one of
-    them — a refused one, named as waiting, was offered again and run on a «да» meant for
-    something else. (action_id, what), newest last."""
-    with session() as db:
-        events = (
             db.query(TraceEvent)
             .filter(TraceEvent.session_id == session_id, TraceEvent.status == "needs_approval")
             .order_by(TraceEvent.id)
             .all()
         )
 
-        def answers(event: TraceEvent) -> list[str]:
-            rows = (
-                db.query(ChatMessage.content)
-                .filter(ChatMessage.session_id == session_id, ChatMessage.role == "user", ChatMessage.id > (event.message_id or 0))
-                .all()
-            )
-            return [row.content or "" for row in rows]
 
-        events = [
-            event for event in events
-            if len(given := answers(event)) <= within and not any(refused(text) for text in given) and _asked(db, event)
-        ]
-
-    return [(event.id, f"«{(event.result or {}).get('preview', {}).get('title') or event.tool}» {truncate(json.dumps(event.args, ensure_ascii=False), 200)}") for event in events]
-
+def pending_actions(session_id: str) -> list[tuple[int, str]]:
+    """The waiting actions, (action_id, what): named when the start of the chat is out of
+    sight, so the model knows a question is open."""
+    return [
+        (event.id, f"«{(event.result or {}).get('preview', {}).get('title') or event.tool}» {truncate(json.dumps(event.args, ensure_ascii=False), 200)}")
+        for event in waiting_actions(session_id)
+    ]
 
 def _size(row: ChatMessage) -> int:
     return len(row.content or "") + (len(json.dumps(row.tool_calls, ensure_ascii=False)) if row.tool_calls else 0)

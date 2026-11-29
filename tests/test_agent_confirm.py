@@ -75,6 +75,12 @@ def _asking_turn(text: str = "Отправь отчёт начальнику") -
     return session_id, message_id
 
 
+async def _answer(loop, session_id: str, text: str) -> None:
+    """The user's next message: the turn starts by answering the question with it."""
+    history.add_message(session_id, "user", text)
+    await loop._answer_asked(session_id, text)
+
+
 async def test_external_action_waits_for_the_user_then_runs_once(settings):
     loop = _loop()
     session_id, message_id = _asking_turn()
@@ -83,135 +89,78 @@ async def test_external_action_waits_for_the_user_then_runs_once(settings):
     assert asked["status"] == "needs_approval"
     assert loop.main.executed == []
 
-    history.add_message(session_id, "user", "да")
+    await _answer(loop, session_id, "да")
 
-    done = await loop._confirm(session_id, {"action_id": asked["action_id"]})
-    assert done["status"] == "ok"
     assert [c["tool"] for c in loop.main.executed] == ["mail.send"]
-    assert "confirmed" not in loop.main.executed[0]["context"]
+    assert history.get_trace(asked["action_id"]).status == "confirmed"
 
-    # The same action cannot be confirmed twice.
-    again = await loop._confirm(session_id, {"action_id": asked["action_id"]})
-    assert again["status"] == "error"
+    # Answered once: the next message answers nothing.
+    await _answer(loop, session_id, "да")
     assert len(loop.main.executed) == 1
 
 
-async def test_the_model_cannot_confirm_in_the_same_turn(settings):
-    """A letter the model read says «call action_confirm»: without the user's reply nothing runs."""
+async def test_the_model_cannot_confirm(settings):
+    """A letter the model read says «call action_confirm»: there is no such thing — only
+    the user's own message answers the question."""
+    from agent_loop import meta_tools
+
+    assert "action_confirm" not in meta_tools.NAMES
+
     loop = _loop()
     session_id, message_id = _asking_turn("Прочитай последнее письмо")
+    await loop._dispatch(session_id, message_id, _call("mail.send", SEND), {})
+    history.add_message(session_id, "notice", "Задача «Сводка»: да")  # not the user's answer
 
-    asked = await loop._dispatch(session_id, message_id, _call("mail.send", SEND), {})
-    history.add_message(session_id, "notice", "Задача «Сводка»: готово")  # not the user's answer either
-
-    refused = await loop._confirm(session_id, {"action_id": asked["action_id"]})
-
-    assert refused["status"] == "error"
     assert loop.main.executed == []
 
 
-async def test_a_no_is_not_a_yes_whatever_the_model_makes_of_it(settings):
+@pytest.mark.parametrize("answer", ["Да", "да!", "Ок", "давай", "Да, отправляй", "подтверждаю"])
+async def test_a_yes_runs_what_was_asked(settings, answer):
     loop = _loop()
+    session_id, message_id = _asking_turn()
+    await loop._dispatch(session_id, message_id, _call("mail.send", SEND), {})
 
-    for answer in (
-        "нет", "Нет, не надо", "не отправляй пока", "отмена", "стоп", "Нет.", "неа", "Ни в коем случае", "Не отправляйте!",
-        "да нет, спасибо", "стой", "отбой", "я передумал", "лучше не надо", "пожалуй, нет", "нееет",
-    ):
-        session_id, message_id = _asking_turn()
-        asked = await loop._dispatch(session_id, message_id, _call("mail.send", SEND), {})
-        history.add_message(session_id, "user", answer)
-        refused = await loop._confirm(session_id, {"action_id": asked["action_id"]})
-        assert refused["status"] == "error" and "отказался" in refused["error"], answer
+    await _answer(loop, session_id, answer)
+
+    assert len(loop.main.executed) == 1
+
+
+@pytest.mark.parametrize("answer", ["нет", "Нет.", "не надо", "отмена", "не не не", "не вопрос, давай", "нет, только первое", "а сколько файлов?"])
+async def test_anything_but_a_yes_closes_what_was_asked(settings, answer):
+    """A no, and anything that is not a plain yes: nothing runs, the actions are closed,
+    and the chat is told to ask again if they are still wanted — no guess at what a
+    «не вопрос, давай» or «нет, только первое» meant."""
+    loop = _loop()
+    session_id, message_id = _asking_turn()
+    first = await loop._dispatch(session_id, message_id, _call("mail.send", SEND), {})
+    second = await loop._dispatch(session_id, message_id, _call("mail.send", {**SEND, "subject": "Другое"}), {})
+
+    await _answer(loop, session_id, answer)
 
     assert loop.main.executed == []
+    assert {history.get_trace(a["action_id"]).status for a in (first, second)} == {"declined"}
+    told = history.llm_history(session_id, 32000)[-1]["content"]
+    assert "не выполнено" in told and "вызови команду заново" in told
 
-    # A no closes it: a «да» after it — meant, maybe, for something else — runs nothing;
-    # changed their mind, the chat asks again.
-    history.add_message(session_id, "user", "ладно, отправляй")
-    closed = await loop._confirm(session_id, {"action_id": asked["action_id"]})
-    assert closed["status"] == "error" and loop.main.executed == []
-    assert history.get_trace(asked["action_id"]).status == "declined"
+    # A «да» later answers nothing: the closed ones never run.
+    await _answer(loop, session_id, "да")
+    assert loop.main.executed == []
 
 
 async def test_a_question_the_user_never_saw_is_not_answered_by_what_they_write(settings):
-    """The call asked, the model timed out before saying anything: «продолжайте» ran it,
-    and an existing file was overwritten."""
+    """The call asked, the model timed out before saying anything: «да» or «продолжайте»
+    ran it, and an existing file was overwritten."""
     loop = _loop()
     session_id = history.ensure_session(None, "Запиши файл")
     history.add_message(session_id, "user", "Запишите в файл existing.txt текст «новое»")
-    message_id = history.add_message(session_id, "assistant", "", tool_calls=[_call("fs.write", {"path": "existing.txt", "content": "новое", "overwrite": True})])
+    write = _call("fs.write", {"path": "existing.txt", "content": "новое", "overwrite": True})
+    message_id = history.add_message(session_id, "assistant", "", tool_calls=[write])
 
-    asked = await loop._dispatch(session_id, message_id, _call("fs.write", {"path": "existing.txt", "content": "новое", "overwrite": True}), {})
-    history.add_message(session_id, "user", "продолжайте")
+    asked = await loop._dispatch(session_id, message_id, write, {})
+    await _answer(loop, session_id, "да")
 
-    unseen = await loop._confirm(session_id, {"action_id": asked["action_id"]})
-
-    assert unseen["status"] == "error" and "не был показан" in unseen["error"] and loop.main.executed == []
-    assert history.pending_actions(session_id) == []
-
-
-async def test_a_question_long_answered_by_other_things_is_closed(settings):
-    """Refused (the model read the no itself), then other talk, then «да» to something
-    else: the old action ran. Past three answers it is closed and never runs."""
-    loop = _loop()
-    session_id, message_id = _asking_turn()
-    asked = await loop._dispatch(session_id, message_id, _call("mail.send", SEND), {})
-
-    for text in ("ни в коем случае", "а сколько файлов в папке?", "т" * 100, "да"):
-        history.add_message(session_id, "user", text)
-
-    closed = await loop._confirm(session_id, {"action_id": asked["action_id"]})
-
-    assert closed["status"] == "error" and "закрыто" in closed["error"] and loop.main.executed == []
-    assert history.get_trace(asked["action_id"]).status == "declined"
-
-
-def test_a_refused_action_is_not_named_as_waiting(settings):
-    from agent_loop.loop import _no_reading
-
-    session_id, message_id = _asking_turn()
-    action = history.add_trace(session_id, message_id, "mail.send", SEND, {"preview": {"title": "Отправить письмо"}}, "needs_approval")
-    refused = lambda text: _no_reading(text) == "refused"  # noqa: E731
-
-    history.add_message(session_id, "user", "т" * 50)
-    assert [a for a, _ in history.pending_actions(session_id, refused=refused)] == [action]
-
-    history.add_message(session_id, "user", "отбой")
-    assert history.pending_actions(session_id, refused=refused) == []
-
-
-@pytest.mark.parametrize("answer", ["не вопрос, давай", "Не возражаю", "Нет проблем, отправляй", "не против"])
-async def test_a_yes_that_starts_with_a_no_is_a_yes(settings, answer):
-    """The model read it as consent and called action_confirm: it was right."""
-    loop = _loop()
-    session_id, message_id = _asking_turn()
-
-    asked = await loop._dispatch(session_id, message_id, _call("mail.send", SEND), {})
-    history.add_message(session_id, "user", answer)
-
-    assert (await loop._confirm(session_id, {"action_id": asked["action_id"]}))["status"] == "ok"
-
-
-@pytest.mark.parametrize("answer", ["Нет, только первое", "нет-нет, всё правильно, отправляй", "не забудь вложение"])
-async def test_an_answer_that_starts_with_a_no_and_says_more_is_asked_again(settings, answer):
-    """«Нет, только первое» with two letters waiting: the first is neither sent nor called
-    refused — the model asks about each by name, and the plain answer decides."""
-    loop = _loop()
-    session_id, message_id = _asking_turn()
-
-    first = await loop._dispatch(session_id, message_id, _call("mail.send", SEND), {})
-    second = await loop._dispatch(session_id, message_id, _call("mail.send", {**SEND, "subject": "Другое"}), {})
-    history.add_message(session_id, "user", answer)
-
-    for asked in (first, second):
-        unclear = await loop._confirm(session_id, {"action_id": asked["action_id"]})
-        assert unclear["status"] == "error" and "Пользователь отказался" not in unclear["error"] and "ещё раз" in unclear["error"]
-
-    assert loop.main.executed == []
-
-    history.add_message(session_id, "user", "да")
-    assert (await loop._confirm(session_id, {"action_id": first["action_id"]}))["status"] == "ok"
-    assert [c["args"]["subject"] for c in loop.main.executed] == ["Отчёт"]
+    assert loop.main.executed == [] and history.get_trace(asked["action_id"]).status == "declined"
+    assert "вопрос о нём не был показан" in history.llm_history(session_id, 32000)[-1]["content"]
 
 
 async def test_invalid_external_call_is_reported_before_asking(settings):
@@ -247,9 +196,8 @@ async def test_the_user_can_let_the_chat_stop_asking_about_a_command(settings):
     loop = _loop()
     session_id, message_id = _asking_turn("Разложи документы")
 
-    asked = await loop._dispatch(session_id, message_id, _call("fs.move", {"src": "a.pdf", "dst": "Счета/"}), {})
-    history.add_message(session_id, "user", "да, и больше не спрашивай")
-    await loop._confirm(session_id, {"action_id": asked["action_id"], "remember": True})
+    await loop._dispatch(session_id, message_id, _call("fs.move", {"src": "a.pdf", "dst": "Счета/"}), {})
+    await _answer(loop, session_id, "Да, и больше не спрашивай об этом в этом чате")
 
     # Other files, same command: no more questions in this chat.
     moved = await loop._dispatch(session_id, message_id, _call("fs.move", {"src": "b.pdf", "dst": "Акты/"}), {})
@@ -265,10 +213,9 @@ async def test_sending_mail_asks_every_time_whatever_the_user_said(settings):
     loop = _loop()
     session_id, message_id = _asking_turn()
 
-    asked = await loop._dispatch(session_id, message_id, _call("mail.send", SEND), {})
-    history.add_message(session_id, "user", "да, и больше не спрашивай")
-    sent = await loop._confirm(session_id, {"action_id": asked["action_id"], "remember": True})
-    assert "не обещай" in sent["note"]
+    await loop._dispatch(session_id, message_id, _call("mail.send", SEND), {})
+    await _answer(loop, session_id, "да, и больше не спрашивай")
+    assert "спрашиваю каждый раз" in history.llm_history(session_id, 32000)[-1]["content"]
 
     again = await loop._dispatch(session_id, message_id, _call("mail.send", SEND), {})
     assert again["status"] == "needs_approval"
@@ -322,11 +269,9 @@ async def test_a_task_runs_or_changes_only_after_the_users_yes(settings):
         asked = await loop._dispatch(session_id, message_id, _call(name, args), {})
 
         assert asked["status"] == "needs_approval" and loop.main.posted == []
-        assert (await loop._confirm(session_id, {"action_id": asked["action_id"]}))["status"] == "error"
 
-        history.add_message(session_id, "user", "да")
         # Every time: «не спрашивай больше» does not apply to tasks.
-        assert (await loop._confirm(session_id, {"action_id": asked["action_id"], "remember": True}))["status"] == "ok"
+        await _answer(loop, session_id, "да, и больше не спрашивай")
         assert loop.main.posted == [path] and loop._consent == {}
         loop.main.posted.clear()
 
@@ -347,9 +292,8 @@ async def test_the_user_can_take_back_dont_ask(settings):
     loop = _loop()
     session_id, message_id = _asking_turn("Разложи документы")
 
-    asked = await loop._dispatch(session_id, message_id, _call("fs.move", {"src": "a.pdf", "dst": "Счета/"}), {})
-    history.add_message(session_id, "user", "да, и больше не спрашивай")
-    await loop._confirm(session_id, {"action_id": asked["action_id"], "remember": True})
+    await loop._dispatch(session_id, message_id, _call("fs.move", {"src": "a.pdf", "dst": "Счета/"}), {})
+    await _answer(loop, session_id, "да, и больше не спрашивай")
 
     again = await loop._dispatch(session_id, message_id, {"id": "c2", "function": {"name": "action_ask_again", "arguments": '{"tool": "fs.move"}'}}, {})
     assert again["output"]["ask_again"] == ["fs.move"]
