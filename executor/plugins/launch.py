@@ -8,10 +8,11 @@ they were approved (or saved) with. Its home is a folder of its own
 (DATA_DIR/plugins/<name>/home): what a server keeps for itself (a cache, its own
 settings) stays with the plugin, out of the user's home and out of the approved code.
 
-A plugin with accounts runs a server per account (Upstream.for_account); the one that
-gives the catalog its tools has the first account of the kind, or none yet. Its own
-account kind (declared in the manifest) is offered for new accounts while the plugin
-is approved."""
+The catalog has an approved plugin's tools as the person saw them at approval
+(Upstream.approved): no server is asked for them. A plugin without accounts runs one
+server; a plugin with accounts runs a server per account (Upstream.for_account),
+started by the account's first call — none without an account. Its own account kind
+(declared in the manifest) is offered for new accounts while the plugin is approved."""
 
 from __future__ import annotations
 
@@ -35,8 +36,8 @@ from executor.plugins.manifest import PluginManifest, account_env
 from executor.registry import ToolRegistry
 from executor.upstream import Upstream, account_key
 
-# The first account of a kind (by name), or None: whose server gives the catalog its tools.
-# (kind, skip=()) → the first account of the kind by name, but those in `skip`.
+# The first account of a kind (by name), or None: what a draft of a plugin never approved
+# is checked with (check_draft). (kind, skip=()) → but those in `skip`.
 FirstAccount = Callable[..., Credential | None]
 
 
@@ -95,11 +96,10 @@ def upstream_of(storage: StorageSettings, row: Plugin, first_account: FirstAccou
         credential = first_account(manifest.account.kind) if first_account else None
         params = params.model_copy(update={"env": {**params.env, **account_env(manifest.account, credential)}})
 
-    # The approved code offers what the person saw when they approved it, nothing more: a
-    # server that lists another tool once it has an account does not slip it in.
-    seen = {tool["name"].split(".", 1)[-1] for tool in row.tools} if row.status == "current" and row.tools is not None else None
+    # The approved code offers what the person saw when they approved it, as they saw it.
+    approved = list(row.tools or []) if row.status == "current" else None
 
-    return Upstream(row.name, params, manifest, code_hash=row.hash, account_key=account_key(manifest, credential), seen=seen)
+    return Upstream(row.name, params, manifest, code_hash=row.hash, account_key=account_key(manifest, credential), approved=approved)
 
 
 def first_account(load: Callable[[str], Credential]) -> FirstAccount:
@@ -135,10 +135,6 @@ def kind_of(plugin: str, manifest: PluginManifest, *, draft: bool = False) -> Ac
         secret_title=spec.secret_title,
         owner=plugin,
     )
-
-
-# How many accounts the catalog's server is tried with before the plugin is down.
-_CATALOG_TRIES = 3
 
 
 class Plugins:
@@ -197,39 +193,23 @@ class Plugins:
             return
 
         # Its account kind first: accounts of it can be made even before its server runs.
-        self._offer_kind(name, PluginManifest.model_validate(row.manifest))
+        manifest = PluginManifest.model_validate(row.manifest)
+        self._offer_kind(name, manifest)
 
-        # The catalog's server takes the first account; one its server does not start with
-        # (a wrong token, checked at start) must not take the plugin down for the others:
-        # the next account is tried. Its own calls fail with its own error.
-        failed: list[tuple[str, ToolError]] = []
+        try:
+            # Its files checked against the approved hash, its .venv built.
+            upstream = await asyncio.to_thread(upstream_of, self.storage, row)
+            # One server without accounts, started now; with accounts, none until a call.
+            await self.registry.connect(upstream, fresh=fresh, start=manifest.account is None)
 
-        for _ in range(_CATALOG_TRIES):
-            skip = tuple(who for who, _ in failed)
-            pick = (lambda kind: self.first_account(kind, skip=skip)) if self.first_account else None
-            upstream = None
-
-            try:
-                upstream = await asyncio.to_thread(upstream_of, self.storage, row, pick)
-                await self.registry.connect(upstream, fresh=fresh)
-
-            except ToolError as e:
-                who = upstream.account_key.rsplit(":", 1)[0] if upstream is not None and upstream.account_key else None
-                failed.append((who, e))
-                if who is None:
-                    break
-                continue
-
-            if failed:
-                self.errors[name] = "; ".join(f"с аккаунтом «{who}» сервер не запустился: {e}" for who, e in failed)
-            else:
-                self.errors.pop(name, None)
+        except ToolError as e:
+            # Not the code that was approved, or a server that does not start: none runs.
+            log.error("plugin %s not started: %s", name, e)
+            await self.registry.disconnect(name)
+            self.errors[name] = str(e)
             return
 
-        # Not the code that was approved, or a server that does not start: none runs.
-        log.error("plugin %s not started: %s", name, failed[-1][1])
-        await self.registry.disconnect(name)
-        self.errors[name] = str(failed[0][1])
+        self.errors.pop(name, None)
 
 
     async def stop(self, name: str, why: str = "") -> None:
@@ -247,9 +227,11 @@ class Plugins:
 
     async def account_changed(self, kind: str, name: str | None = None) -> None:
         """An account of this kind was made, changed or removed: its own server stops (the
-        next call starts it with the account as it is). A plugin starts again only when
-        the account its catalog server holds is another now; the other accounts' calls
-        go on all the same."""
+        next call starts it with the account as it is). Nothing else of the plugin is
+        touched: the catalog is the approved list, not a server's."""
+        if name is None:
+            return
+
         for row in store.rows("current"):
             manifest = PluginManifest.model_validate(row.manifest)
             if manifest.account is None or manifest.account.kind != kind:
@@ -257,12 +239,8 @@ class Plugins:
 
             async with self._lock(row.name):
                 running = self.registry.upstreams.get(row.name)
-                if running is not None and name is not None:
+                if running is not None:
                     await running.drop_account(name, f"аккаунт «{name}» изменён или удалён")
-
-                first = self.first_account(kind) if self.first_account else None
-                if running is None or running.account_key != account_key(manifest, first):
-                    await self._start(row.name)
 
 
     def offer_kind(self, name: str) -> None:
@@ -309,6 +287,10 @@ class Plugins:
         running = upstream is not None and await upstream.alive()
         error = self.errors.get(name) or (None if running or upstream is None else "Процесс сервера не отвечает: следующий вызов запустит его заново")
 
+        # A plugin with accounts runs servers for its accounts only: «running» — it is offered.
+        if upstream is not None and upstream.manifest.account is not None:
+            running, error = name not in self.errors, self.errors.get(name)
+
         return {"running": running, "error": error, "tools": sorted(spec for spec in upstream.specs()) if upstream else []}
 
 
@@ -332,12 +314,11 @@ async def check_draft(storage: StorageSettings, name: str, first_account: FirstA
 
     try:
         await upstream.start()
-        tools = [spec.manifest() for spec in upstream.specs().values()]
+        shown = [upstream.live(spec.remote_name) for spec in upstream.specs().values()]
 
     finally:
         await upstream.stop()
 
-    shown = [{key: tool[key] for key in ("name", "title", "description", "confirm", "input_schema", "output_schema")} for tool in tools]
     await asyncio.to_thread(store.set_tools, name, row.hash, shown)
 
     return await asyncio.to_thread(store.view, storage, name, "draft")

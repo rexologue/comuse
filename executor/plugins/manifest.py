@@ -24,7 +24,7 @@ from common.tools.fields import PATH_ARG
 
 # No «__»: it is how a command's name reaches the model («group.tool» → «group__tool»),
 # and «st4__dd» would come back as «st4.dd».
-NAME_PATTERN = r"^[a-z](?:_?[a-z0-9]){0,30}_?$"
+NAME_PATTERN = r"^[a-z](?:_?[a-z0-9]){0,30}$"
 
 Confirm = bool | Literal["always"]
 
@@ -99,7 +99,7 @@ class KindField(BaseModel):
             raise ValueError(f"поле «{self.name}»: у выбора (choice) нужны варианты (choices)")
         if self.type == "choice" and self.default and self.default not in self.choices:
             raise ValueError(f"поле «{self.name}»: по умолчанию «{self.default}» — не из вариантов {self.choices}")
-        if self.type == "number" and self.default and not self.default.lstrip("+-").isdigit():
+        if self.type == "number" and self.default and not re.fullmatch(r"[+-]?[0-9]+", self.default):
             raise ValueError(f"поле «{self.name}»: по умолчанию «{self.default}» — не целое число")
         return self
 

@@ -182,3 +182,15 @@ def test_a_form_stores_numbers_as_numbers_and_text_as_text_and_spaces_as_nothing
         kind.settle({"host": "   "})
     with pytest.raises(ValueError, match="целое"):
         kind.settle({"host": "h", "port": "²"})
+
+
+async def test_a_password_with_a_nul_is_refused_not_cut(settings):
+    from common.errors import ApiError
+
+    secrets = _Secrets()
+    body = AccountCreate(name="work", kind="imap_smtp", preset="yandex", config={"email": "me@yandex.ru"}, secret="app\x00pass")
+
+    with pytest.raises(ApiError, match="нулевой символ"):
+        await create_account(body, _request(secrets))
+
+    assert secrets.values == {}

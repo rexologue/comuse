@@ -17,10 +17,16 @@ call's context (mode, dry_run, output_dir, run_id…) goes to the server, its lo
 notifications and the files it made come back. A server that does not know them
 ignores them: then a dry run does not call its tools that change anything.
 
+An approved plugin's tools in the catalog are those a person saw when they approved it
+(`approved`): its servers are not asked for a catalog. A call goes to the server of its
+account (or to the plugin's one server, without accounts), and only if that server
+still describes the tool as it was approved — a server that changed a description or a
+schema since is refused, not shown under the approved name. A draft being checked or
+tried is listed as its server lists it.
+
 The session lives as long as the executor, in a task of its own (the SDK's transport
 runs in a task group, which must be left in the task that entered it). A server that
-dies is started again on the next call; a server that changes its tools says so
-(notifications/tools/list_changed) and the catalog is made anew."""
+dies is started again on the next call."""
 
 from __future__ import annotations
 
@@ -75,7 +81,7 @@ class Upstream:
         code_hash: str | None = None,
         account_key: str | None = None,
         on_change: Callable[[], None] | None = None,
-        seen: set[str] | None = None,
+        approved: list[dict[str, Any]] | None = None,
     ):
 
         self.group     = group
@@ -88,9 +94,9 @@ class Upstream:
         # Whose account's settings this process has in its environment (account_key()).
         self.account_key = account_key
         self.on_change = on_change
-        # The tools (as named in the catalog after the group) the person saw at approval;
-        # None — all (a draft being checked).
-        self.seen = seen
+        # The tools as the person saw them at approval (describe()): the catalog. None — a
+        # draft being checked or tried, listed as its server lists it.
+        self.approved = approved
         # A plugin with accounts: a server per account, started at its first call and
         # stopped when no call came for a while (stop_idle).
         self._accounts: dict[str, Upstream] = {}
@@ -109,8 +115,6 @@ class Upstream:
         self._starting = asyncio.Lock()
         # Why it was stopped: what a call cut off by it is told.
         self._why = _RESTARTED
-        # Its own account changed or went (drop_account): not one to keep serving it.
-        self._account_gone = False
         # Replaced by another server of the same account: stops after its last call.
         self._retiring = False
 
@@ -150,26 +154,13 @@ class Upstream:
 
 
     def adopt(self, old: Upstream) -> list[tuple[Upstream, bool]]:
-        """The same code started again (its catalog account changed): the other accounts'
-        servers go on under it, their calls not cut — the old catalog server too, for
-        the account it had, if that account is as it was (another one, made, sorts
-        first now). What is left: (server, whether it may finish its calls first) — the
-        one for the account this server now has, as it was (a call of it goes on), or the
-        whole old server when the code is another or its account changed (stopped now)."""
+        """The same code registered again: the accounts' servers go on under this one,
+        their calls not cut. What is left: (server, whether it may finish its calls first)."""
         if old.code_hash != self.code_hash:
             return [(old, False)]
 
-        kept = {name: child for name, child in old._accounts.items() if child.account_key != self.account_key}
-        leftovers = [(child, True) for name, child in old._accounts.items() if name not in kept]
-        old._accounts = {}
-
-        if old.account_key and old.account_key != self.account_key and not old._account_gone:
-            kept.setdefault(old.account_key.rsplit(":", 1)[0], old)
-        else:
-            leftovers.append((old, old.account_key == self.account_key and not old._account_gone))
-
-        self._accounts = kept
-        return leftovers
+        self._accounts, old._accounts = old._accounts, {}
+        return [(old, True)]
 
 
     async def retire(self) -> None:
@@ -186,9 +177,6 @@ class Upstream:
         if child is not None:
             await child.stop(why)
 
-        # This server's own: it is started anew under another (Plugins.account_changed).
-        if self.account_key and self.account_key.rsplit(":", 1)[0] == name:
-            self._account_gone = True
 
 
     def for_account(self, credential: Credential) -> Upstream:
@@ -204,7 +192,7 @@ class Upstream:
                 asyncio.create_task(child.stop())
 
             env = {**(self.params.env or {}), **account_env(self.manifest.account, credential)}
-            child = Upstream(self.group, self.params.model_copy(update={"env": env}), self.manifest, code_hash=self.code_hash, account_key=key, seen=self.seen)
+            child = Upstream(self.group, self.params.model_copy(update={"env": env}), self.manifest, code_hash=self.code_hash, account_key=key, approved=self.approved)
             self._accounts[credential.name] = child
 
         # Its call comes next: not idle, whatever stop_idle sees meanwhile.
@@ -215,7 +203,7 @@ class Upstream:
 
     async def stop_idle(self, idle_sec: float) -> int:
         """Stop the account servers no call came to for `idle_sec` (the next call starts
-        one anew); the one that gives the catalog its tools stays. How many stopped."""
+        one anew). How many stopped."""
         now, stopped = time.monotonic(), 0
 
         for name, child in list(self._accounts.items()):
@@ -393,8 +381,11 @@ class Upstream:
 
 
     def specs(self) -> dict[str, UpstreamToolSpec]:
-        """Its tools as `<group>.<tool>`; one the plugin hides, or whose name clashes with
-        another, is left out."""
+        """Its tools as `<group>.<tool>`: the approved ones; a draft's, as its server lists
+        them (one the plugin hides, or whose name clashes with another, left out)."""
+        if self.approved is not None:
+            return {entry["name"]: UpstreamToolSpec.approved_of(self, entry) for entry in self.approved}
+
         found: dict[str, UpstreamToolSpec] = {}
 
         for tool in self.tools:
@@ -402,10 +393,6 @@ class Upstream:
                 continue
 
             name = f"{self.group}.{_local_name(tool.name)}"
-            if self.seen is not None and _local_name(tool.name) not in self.seen:
-                log.warning("upstream %s: tool %s was not seen at approval, left out", self.group, tool.name)
-                continue
-
             if name in found:
                 log.error("upstream %s: tool %s clashes with another one, left out", self.group, tool.name)
                 continue
@@ -413,6 +400,35 @@ class Upstream:
             found[name] = UpstreamToolSpec.of(self, tool, name)
 
         return found
+
+
+    def live(self, remote_name: str) -> dict[str, Any] | None:
+        """How this running server describes the tool now (describe()), if it offers it."""
+        tool = next((tool for tool in self.tools if tool.name == remote_name and tool.name not in self.manifest.hidden_tools), None)
+
+        return describe(self.manifest, tool, f"{self.group}.{_local_name(tool.name)}") if tool is not None else None
+
+
+def describe(manifest: PluginManifest, tool: types.Tool, name: str) -> dict[str, Any]:
+    """A tool as a person reads it before approving, and as the model is given it: what
+    an approved plugin's server must still say of it for a call to go."""
+    entry = manifest.entry_of(tool.name)
+    title = tool.title or (tool.annotations.title if tool.annotations and tool.annotations.title else None) or tool.name
+    schema = _with_paths(_with_account(tool.inputSchema, manifest), manifest.path_args.get(tool.name, {}))
+
+    return {
+        "name": name,
+        "remote_name": tool.name,
+        "title": title,
+        "description": tool.description or title,
+        "confirm": entry.confirm if entry else manifest.confirm_by_tool.get(tool.name, manifest.confirm),
+        "input_schema": schema,
+        "output_schema": tool.outputSchema or TEXT_OUTPUT,
+    }
+
+
+# What of describe() is compared: the name a person approved stays the same anyway.
+_COMPARED = ("title", "description", "confirm", "input_schema", "output_schema")
 
 
 def account_key(manifest: PluginManifest, credential: Credential | None) -> str | None:
@@ -463,22 +479,29 @@ class UpstreamToolSpec:
 
     @classmethod
     def of(cls, upstream: Upstream, tool: types.Tool, name: str) -> UpstreamToolSpec:
+        return cls.approved_of(upstream, describe(upstream.manifest, tool, name))
+
+
+    @classmethod
+    def approved_of(cls, upstream: Upstream, entry: dict[str, Any]) -> UpstreamToolSpec:
+        """From describe() — what a person approved, kept with the plugin."""
         manifest = upstream.manifest
-        entry = manifest.entry_of(tool.name)
-        title = tool.title or (tool.annotations.title if tool.annotations and tool.annotations.title else None) or tool.name
-        schema = _with_paths(_with_account(tool.inputSchema, manifest), manifest.path_args.get(tool.name, {}))
+        # Kept before the remote name was: the part after the group.
+        remote = entry.get("remote_name") or entry["name"].split(".", 1)[-1]
+        found = manifest.entry_of(remote)
+        schema = entry["input_schema"]
 
         return cls(
-            name=name,
-            title=title,
-            card=(entry.card if entry else "") or title,
-            description=tool.description or title,
-            confirm=entry.confirm if entry else manifest.confirm_by_tool.get(tool.name, manifest.confirm),
-            timeout=(entry.timeout if entry else None) or manifest.timeout,
+            name=entry["name"],
+            title=entry["title"],
+            card=(found.card if found else "") or entry["title"],
+            description=entry["description"],
+            confirm=entry["confirm"],
+            timeout=(found.timeout if found else None) or manifest.timeout,
             input_schema=schema,
-            output_schema=tool.outputSchema or TEXT_OUTPUT,
+            output_schema=entry["output_schema"],
             upstream=upstream,
-            remote_name=tool.name,
+            remote_name=remote,
             path_args=path_args(schema),
             secrets=("account",) if manifest.account else (),
             _validator=jsonschema.Draft202012Validator(schema),
@@ -518,9 +541,9 @@ class UpstreamToolSpec:
 
 
     async def prepare(self) -> None:
-        """A server that went away is started again before the call's timeout starts.
-        Not the catalog's for a plugin with accounts: a call runs on its account's own
-        server (started by the call), and the catalog's being down is no reason to fail it."""
+        """A server that went away is started again before the call's timeout starts. A
+        plugin with accounts has none of its own: a call runs on its account's server,
+        started by the call."""
         if self.upstream.manifest.account is None:
             await self.upstream.ensure_running()
 
@@ -561,6 +584,10 @@ class UpstreamToolSpec:
 
             server = self.upstream.for_account(credential)
 
+        if self.upstream.approved is not None:
+            await server.ensure_running()
+            self._still_as_approved(server)
+
         result = await server.call(self.remote_name, args, {"context": context})
         said = result.meta or {}
 
@@ -588,6 +615,22 @@ class UpstreamToolSpec:
             raise ToolError(f"`{self.name}` не вернул данные по своей схеме")
 
         return _refs_back(result.structuredContent, ctx)
+
+
+    def _still_as_approved(self, server: Upstream) -> None:
+        """The server describes the tool as the person approved it, or the call does not go."""
+        approved = next((e for e in self.upstream.approved or [] if e["name"] == self.name), None)
+        live = server.live(self.remote_name)
+
+        if live is None:
+            raise ToolError(f"Сервер плагина «{self.upstream.group}» больше не предлагает `{self.name}`: вызов не выполнен")
+
+        changed = [key for key in _COMPARED if approved is not None and live.get(key) != approved.get(key)]
+        if changed:
+            raise ToolError(
+                f"Сервер плагина «{self.upstream.group}» описывает `{self.name}` не так, как при одобрении "
+                f"(изменилось: {', '.join(changed)}): вызов не выполнен. Проверьте черновик плагина заново и одобрите"
+            )
 
 
     def _full_paths(self, key: str, value: Any, ctx: ToolContext) -> Any:

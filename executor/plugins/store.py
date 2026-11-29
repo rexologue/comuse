@@ -169,21 +169,27 @@ def _fill(row: Plugin, folder: Path, manifest: PluginManifest, packages: list[st
 
     # Functions show their tools in the manifest; a server of its own shows them when it runs.
     if manifest.tools is not None:
-        row.tools = [_tool_of_entry(row.name, entry) for entry in manifest.tools]
+        row.tools = [_tool_of_entry(row.name, manifest, entry) for entry in manifest.tools]
         row.tools_hash = row.hash
     else:
         row.tools, row.tools_hash = None, None
 
 
-def _tool_of_entry(group: str, entry) -> dict[str, Any]:
-    return {
-        "name": f"{group}.{entry.name}",
-        "title": entry.title,
-        "description": entry.description,
-        "confirm": entry.confirm,
-        "input_schema": entry.input_schema,
-        "output_schema": entry.output_schema,
-    }
+def _tool_of_entry(group: str, manifest: PluginManifest, entry) -> dict[str, Any]:
+    """A function as our shim lists it (shim.py), described as a server's tool is
+    (upstream.describe): what the person approves, and what the shim must still say."""
+    from mcp import types
+
+    from executor.upstream import _local_name, describe
+
+    tool = types.Tool(
+        name=entry.name,
+        title=entry.title,
+        description=entry.description,
+        inputSchema=entry.input_schema or {"type": "object", "properties": {}},
+        outputSchema=entry.output_schema or {"type": "object"},
+    )
+    return describe(manifest, tool, f"{group}.{_local_name(entry.name)}")
 
 
 def set_tools(name: str, seen_hash: str, tools: list[dict[str, Any]]) -> None:

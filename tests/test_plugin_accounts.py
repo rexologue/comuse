@@ -139,16 +139,36 @@ async def test_the_account_must_be_there_and_of_the_plugins_kind(setup):
     assert "нужен вид demo_kind" in (await _whoami(runtime, "mailbox")).error
 
 
-async def test_the_catalog_server_takes_the_first_account(setup):
-    """Accounts made later reach the catalog's server by a restart of the plugin."""
+async def test_a_plugin_with_accounts_runs_no_server_without_one(setup):
+    """The catalog is what was approved: no server runs to give it, none with the first
+    account; each account's server starts with its first call."""
     runtime, plugins, account = setup
     account("alpha", host="alpha.test")
-    await plugins.account_changed("demo_kind")
+    await plugins.account_changed("demo_kind", "alpha")
 
     upstream = runtime.registry.upstreams["demo"]
-    assert upstream.account_key.startswith("alpha:")
-    # The first account's calls go to that same server.
-    assert upstream.for_account(runtime.load_credential("alpha")) is upstream
+    assert upstream.account_key is None and upstream._session is None
+    assert "demo.whoami" in {m["name"] for m in runtime.registry.catalog()}
+
+    assert (await _whoami(runtime, "alpha")).output["host"] == "alpha.test"
+    assert upstream._session is None and upstream.for_account(runtime.load_credential("alpha")) is not upstream
+
+
+async def test_a_change_of_one_account_leaves_the_others_alone(setup):
+    """An account its server hangs on, sorting first: every change of any account of the
+    kind waited 72 s for the catalog's server to start with it."""
+    import time
+
+    runtime, plugins, account = setup
+    account("zz", host="z.test")
+    before = (await _whoami(runtime, "zz")).output["pid"]
+
+    account("aa", host="a.test")
+    started = time.monotonic()
+    await plugins.account_changed("demo_kind", "aa")
+
+    assert time.monotonic() - started < 1
+    assert (await _whoami(runtime, "zz")).output["pid"] == before
 
 
 def test_a_plugin_cannot_take_an_account_kind_that_is_anothers(settings):
@@ -221,9 +241,9 @@ async def test_an_idle_account_server_is_stopped_and_the_next_call_starts_one(se
     again = await _whoami(runtime, "work")
 
     assert again.output["pid"] != first.output["pid"]
-    # The catalog's own server is not one of them: it stays, its tools in the catalog.
+    # The tools stay in the catalog with no server running.
     catalog = runtime.registry.upstreams["demo"]
-    assert await catalog.stop_idle(0) == 1 and catalog._session is not None and "demo.whoami" in {m["name"] for m in runtime.registry.catalog()}
+    assert await catalog.stop_idle(0) == 1 and catalog._session is None and "demo.whoami" in {m["name"] for m in runtime.registry.catalog()}
 
 
 async def test_an_account_server_killed_between_calls_is_started_anew(setup):
@@ -249,7 +269,6 @@ async def test_changing_one_account_leaves_the_others_servers_running(setup):
     runtime, plugins, account = setup
     account("alpha", host="a.test")
     account("beta", host="b.test")
-    await plugins.account_changed("demo_kind")           # alpha holds the catalog's server now
 
     alpha, beta = await _whoami(runtime, "alpha"), await _whoami(runtime, "beta")
 
@@ -259,7 +278,7 @@ async def test_changing_one_account_leaves_the_others_servers_running(setup):
     beta = await _whoami(runtime, "beta")
     assert beta.output["host"] == "b2.test"
 
-    # The catalog's account itself changes: its server starts again, beta's goes on.
+    # alpha changes: its server starts again, beta's goes on.
     account("alpha", host="a2.test")
     await plugins.account_changed("demo_kind", "alpha")
     assert (await _whoami(runtime, "alpha")).output["host"] == "a2.test"
@@ -267,22 +286,7 @@ async def test_changing_one_account_leaves_the_others_servers_running(setup):
 
 
 
-async def test_a_new_account_that_sorts_first_leaves_the_old_catalog_accounts_server(setup):
-    """«st3_6_0», made while «st3_6_a» was in a call, cut that call: the catalog server
-    that served it was stopped. It goes on now, as a server of its account."""
-    runtime, plugins, account = setup
-    account("beta", host="b.test")
-    await plugins.account_changed("demo_kind")           # beta holds the catalog's server
-    beta = await _whoami(runtime, "beta")
-
-    account("alpha", host="a.test")                      # sorts first: the catalog's now
-    await plugins.account_changed("demo_kind", "alpha")
-
-    assert (await _whoami(runtime, "beta")).output["pid"] == beta.output["pid"]
-    assert (await _whoami(runtime, "alpha")).output["host"] == "a.test"
-
-
-async def test_the_catalog_server_dying_leaves_the_other_accounts_servers(setup, monkeypatch):
+async def test_one_accounts_server_dying_leaves_the_others(setup, monkeypatch):
     import os
     import signal
 
@@ -292,7 +296,6 @@ async def test_the_catalog_server_dying_leaves_the_other_accounts_servers(setup,
     runtime, plugins, account = setup
     account("alpha", host="a.test")
     account("beta", host="b.test")
-    await plugins.account_changed("demo_kind")
 
     alpha, beta = await _whoami(runtime, "alpha"), await _whoami(runtime, "beta")
     os.kill(alpha.output["pid"], signal.SIGKILL)
@@ -310,7 +313,6 @@ async def test_a_restart_starts_every_accounts_server_anew(setup):
     runtime, plugins, account = setup
     account("alpha", host="a.test")
     account("beta", host="b.test")
-    await plugins.account_changed("demo_kind")
     alpha, beta = await _whoami(runtime, "alpha"), await _whoami(runtime, "beta")
 
     await plugins.start("demo", fresh=True)
@@ -319,23 +321,22 @@ async def test_a_restart_starts_every_accounts_server_anew(setup):
     assert (await _whoami(runtime, "beta")).output["pid"] != beta.output["pid"]
 
 
-async def test_a_killed_server_is_not_running(setup):
-    """GET /plugins said running: true for a process killed with kill -9."""
+async def test_a_killed_account_server_leaves_the_plugin_offered(setup):
+    """kill -9 of an account's process: the plugin is still offered."""
     import asyncio
     import os
     import signal
 
     runtime, plugins, account = setup
     account("alpha", host="a.test")
-    await plugins.account_changed("demo_kind")
     alpha = await _whoami(runtime, "alpha")
-    assert (await plugins.state("demo"))["running"] is True
 
     os.kill(alpha.output["pid"], signal.SIGKILL)
     await asyncio.sleep(0.3)
 
+    # Its next call starts it anew (test_an_account_server_killed_between_calls_is_started_anew).
     state = await plugins.state("demo")
-    assert state["running"] is False and "не отвечает" in state["error"]
+    assert state["running"] is True and state["error"] is None
 
 
 async def test_accounts_changed_at_once_leave_no_process_behind(setup, settings):
@@ -352,13 +353,12 @@ async def test_accounts_changed_at_once_leave_no_process_behind(setup, settings)
         return sum(marker in line and "python" in line for line in listing.splitlines())
 
     account("zz", host="z.test")
-    await plugins.account_changed("demo_kind")
     alone = processes()
 
     names = [f"aa{i}" for i in range(4)]
     for name in names:
         account(name, host=f"{name}.test")
-    # Each made account sorts first: each change starts the plugin anew, all at once.
+    # Made, called and changed all at once.
     await asyncio.gather(*(plugins.account_changed("demo_kind", name) for name in names), *(_whoami(runtime, name) for name in names))
 
     with session() as db:
@@ -372,23 +372,25 @@ async def test_accounts_changed_at_once_leave_no_process_behind(setup, settings)
 
 
 async def test_an_account_its_server_does_not_start_with_takes_only_itself_down(setup, monkeypatch):
-    """A wrong token, checked at the server's start, on the account that sorts first: the
-    plugin was down for every account, a task of another one refused."""
+    """A wrong token, checked at the server's start: that account's calls fail with it,
+    the plugin and the other accounts go on."""
     from common.tools import ToolError
+    from executor.upstream import Upstream
 
     runtime, plugins, account = setup
     account("zz", host="z.test")
-    connect = plugins.registry.connect
-
-    async def picky(upstream, **kw):
-        if (upstream.account_key or "").startswith("aa_bad:"):
-            raise ToolError("Сервер «demo» не запустился: неверный токен")
-        return await connect(upstream, **kw)
-
-    monkeypatch.setattr(plugins.registry, "connect", picky)
     account("aa_bad", host="bad.test")
+    start = Upstream.start
+
+    async def picky(self):
+        if (self.account_key or "").startswith("aa_bad:"):
+            raise ToolError("Сервер «demo» не запустился: неверный токен")
+        return await start(self)
+
+    monkeypatch.setattr(Upstream, "start", picky)
     await plugins.account_changed("demo_kind", "aa_bad")
 
-    state = await plugins.state("demo")
-    assert state["running"] is True and "«aa_bad»" in state["error"]
+    assert "неверный токен" in (await _whoami(runtime, "aa_bad")).error
     assert (await _whoami(runtime, "zz")).output["host"] == "z.test"
+    assert (await plugins.state("demo"))["running"] is True
+

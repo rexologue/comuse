@@ -78,6 +78,10 @@ async def create_account(body: AccountCreate, request: Request):
     if body.secret is not None and not body.secret.strip():
         raise ApiError(status_code=400, message=f"{kind.secret_title}: одни пробелы — это не пароль")
 
+    # A NUL cut the password short where it went (a process's environment, a login): said, not cut.
+    if body.secret is not None and "\x00" in body.secret:
+        raise ApiError(status_code=400, message=f"{kind.secret_title}: в нём нулевой символ (\\0) — такого пароля не бывает, проверьте, что вставили")
+
     if body.secret is not None:
         secrets.set(secret_ref, body.secret)
 
