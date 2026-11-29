@@ -225,12 +225,21 @@ def parse_number(value: Any) -> float | None:
     return -abs(number) if negative else number
 
 
+# The 8-bit encodings Russian office files come in; cp1251 when nothing tells them apart.
+_EIGHT_BIT = ("cp1251", "koi8_r", "cp866", "mac_cyrillic")
+
+
 def decode_text(raw: bytes) -> str:
-    """Text a file holds, in the encodings office exports come in: UTF-8 (with or without
-    a BOM), UTF-16 (Excel's «Unicode text», with its BOM or by its zero bytes), and
-    cp1251 (Russian Windows). cp1251 «reads» any bytes, so UTF-16 is told first."""
+    """Text a file holds, in the encodings office exports come in:
+
+    - UTF-16 (Excel's «Unicode text»), by its BOM or by its zero bytes;
+    - UTF-8, with or without a BOM — also with a few broken bytes (a cp1251 byte pasted
+      into UTF-8 text): those show as «�», the rest is read as it is, not as cp1251;
+    - else an 8-bit Cyrillic encoding, as charset-normalizer finds it (cp1251 by default).
+
+    Nothing raises: a byte no encoding reads shows as «�»."""
     if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
-        return raw.decode("utf-16")
+        return raw.decode("utf-16", errors="replace")
 
     # Text has no zero bytes; UTF-16 has one in every Latin letter, digit, tab and line
     # break (Cyrillic has none, so their share says nothing).
@@ -239,11 +248,21 @@ def decode_text(raw: bytes) -> str:
         # Zeros on the odd bytes: little-endian (Windows); on the even ones: big-endian.
         return raw.decode("utf-16-le" if head[1::2].count(0) >= head[::2].count(0) else "utf-16-be", errors="replace")
 
-    for encoding in ("utf-8-sig", "cp1251"):
-        try:
-            return raw.decode(encoding)
+    try:
+        return raw.decode("utf-8-sig")
 
-        except UnicodeDecodeError:
-            continue
+    except UnicodeDecodeError:
+        pass
 
-    return raw.decode("utf-8", errors="replace")
+    # Read as UTF-8, cp1251 text is almost all broken bytes; UTF-8 text with a stray byte
+    # is almost all letters.
+    utf8 = raw.decode("utf-8-sig", errors="replace")
+    broken = utf8.count("\ufffd")
+    letters = sum(1 for ch in utf8 if ord(ch) > 127) - broken
+    if letters >= 10 * broken:
+        return utf8
+
+    from charset_normalizer import from_bytes
+
+    best = from_bytes(raw, cp_isolation=list(_EIGHT_BIT)).best()
+    return str(best) if best is not None else raw.decode("cp1251", errors="replace")

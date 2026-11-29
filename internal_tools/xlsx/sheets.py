@@ -6,8 +6,10 @@ and xlsx.aggregate so that both see the same table.
 - Columns with the same header are «Сумма», «Сумма (2)»: a later one does not hide an
   earlier one.
 - The header is the row the caller names (a title above the table is common).
-- CSV: the separator is the one the file uses (`,` `;` tab `|`), the encoding UTF-8 or
-  else cp1251 (what Russian Excel saves).
+- CSV: the separator the caller names, else the one (`;` `,` tab `|`) that gives most of
+  the first lines the same number of columns — not csv.Sniffer, which took «Сумма, руб.»
+  in a `;` file for a comma one; the encoding as common.utils.decode_text finds it.
+- A row longer than the header keeps its cells, under col_N: nothing is dropped unseen.
 - A file that is not a table says so, not as a ZipFile error."""
 
 from __future__ import annotations
@@ -27,7 +29,13 @@ from common.utils import decode_text
 _FULL_READ_BYTES = 20 * 2**20
 
 
-def read_sheet(path: Path, sheet: str | None = None, header_row: int = 1) -> tuple[list[str], list[tuple[Any, ...]]]:
+# What a caller may name as the separator, and what it is.
+DELIMITERS = {";": ";", ",": ",", "\t": "\t", "tab": "\t", "|": "|"}
+
+
+def read_sheet(
+    path: Path, sheet: str | None = None, header_row: int = 1, delimiter: str | None = None,
+) -> tuple[list[str], list[tuple[Any, ...]]]:
     """The header (unique names) and the rows below it, empty rows left out."""
     suffix = path.suffix.lower()
 
@@ -35,7 +43,7 @@ def read_sheet(path: Path, sheet: str | None = None, header_row: int = 1) -> tup
         raise ToolError(f"«{path.name}» — старый формат Excel (.xls): сохраните его как .xlsx")
 
     if suffix in (".csv", ".tsv", ".txt"):
-        values = _csv_rows(path)
+        values = _csv_rows(path, delimiter)
     else:
         values = _xlsx_rows(path, sheet)
 
@@ -43,7 +51,10 @@ def read_sheet(path: Path, sheet: str | None = None, header_row: int = 1) -> tup
     if not values:
         raise ToolError(f"В «{path.name}» нет строки {header_row}: лист пустой или короче")
 
-    return unique_columns(values[0]), [row for row in values[1:] if any(v not in (None, "") for v in row)]
+    rows = [row for row in values[1:] if any(v not in (None, "") for v in row)]
+    width = max([len(values[0]), *(len(row) for row in rows)])
+
+    return unique_columns(tuple(values[0]) + (None,) * (width - len(values[0]))), rows
 
 
 def unique_columns(header: tuple[Any, ...] | list[Any]) -> list[str]:
@@ -116,13 +127,48 @@ def _check_formulas(path: Path, sheet: str, rows: list[list[Any]]) -> None:
         workbook.close()
 
 
-def _csv_rows(path: Path) -> list[tuple[Any, ...]]:
+def csv_delimiter(path: Path, delimiter: str | None = None) -> str:
+    """The separator a CSV is read with: the one named, else the one most of its first
+    lines agree on."""
+    return _separator(decode_text(path.read_bytes()), delimiter)
+
+
+def _separator(text: str, delimiter: str | None) -> str:
+    if delimiter is None:
+        return _guess_delimiter(text)
+
+    if delimiter not in DELIMITERS:
+        raise ToolError(f"Разделитель {delimiter!r} не подходит: можно {', '.join(repr(d) for d in DELIMITERS)}")
+
+    return DELIMITERS[delimiter]
+
+
+def _csv_rows(path: Path, delimiter: str | None = None) -> list[tuple[Any, ...]]:
     text = decode_text(path.read_bytes())
 
-    try:
-        dialect = csv.Sniffer().sniff(text[:20000], delimiters=",;\t|")
+    return [tuple(row) for row in csv.reader(io.StringIO(text), delimiter=_separator(text, delimiter))]
 
-    except csv.Error:
-        dialect = csv.excel
 
-    return [tuple(row) for row in csv.reader(io.StringIO(text), dialect)]
+# The order a tie is settled in: `;` is what Russian Excel saves.
+_GUESS_ORDER = (";", "\t", ",", "|")
+_GUESS_LINES = 50
+
+
+def _guess_delimiter(text: str) -> str:
+    """For each separator, the number of columns most of the first lines have and how many
+    lines have it: the separator with the most such lines of two columns or more wins (a
+    header «Сумма, руб.» in a `;` file is one comma in one line; an extra field in one row
+    is one line of fifty). None splits anything: a one-column file, `,`."""
+    lines = [line for line in text.splitlines()[:_GUESS_LINES] if line.strip()]
+    best, best_score = ",", 0
+
+    for separator in _GUESS_ORDER:
+        widths: dict[int, int] = {}
+        for row in csv.reader(io.StringIO("\n".join(lines)), delimiter=separator):
+            widths[len(row)] = widths.get(len(row), 0) + 1
+
+        width, count = max(widths.items(), key=lambda item: (item[1], item[0]), default=(1, 0))
+        if width >= 2 and count > best_score:
+            best, best_score = separator, count
+
+    return best

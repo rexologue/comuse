@@ -516,6 +516,7 @@ source = { virtual = "." }
 dependencies = [
     { name = "alembic" },
     { name = "apscheduler" },
+    { name = "charset-normalizer" },
     { name = "cryptography" },
     { name = "docxtpl" },
     { name = "fastapi" },
@@ -547,6 +548,7 @@ dev = [
 requires-dist = [
     { name = "alembic", specifier = ">=1.13" },
     { name = "apscheduler", specifier = ">=3.10,<4" },
+    { name = "charset-normalizer", specifier = ">=3.3" },
     { name = "cryptography", specifier = ">=43.0" },
     { name = "docxtpl", specifier = ">=0.18" },
     { name = "fastapi", specifier = ">=0.115,<1" },

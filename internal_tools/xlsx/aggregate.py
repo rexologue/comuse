@@ -68,6 +68,7 @@ class Input(ToolInput):
     top_n: int | None = Field(default=None, ge=1, description="Оставить N групп с наибольшей суммой первой из sum_columns")
     sheet: str | None = Field(default=None, description="Лист; по умолчанию первый")
     header_row: int = Field(default=1, ge=1, description="Номер строки с заголовками (если над таблицей есть название)")
+    delimiter: str | None = Field(default=None, description="Разделитель CSV: «;», «,», «tab» или «|»; по умолчанию угадывается")
     skip_totals: bool = Field(default=True, description="Не считать строки итогов самой таблицы («Итого», «Всего»); какие исключены — в skipped_rows")
 
 
@@ -116,7 +117,7 @@ async def aggregate(inp: Input, ctx: ToolContext) -> Output:
         if not path.is_file():
             raise ToolError(f"Файл `{ctx.to_ref(path)}` не найден")
 
-        header, file_rows = await asyncio.to_thread(_read_rows, path, inp.sheet, inp.header_row)
+        header, file_rows = await asyncio.to_thread(_read_rows, path, inp.sheet, inp.header_row, inp.delimiter)
 
         # Every file: a column named a little differently in one of them would count as 0.
         missing = [c for c in wanted if c not in header]
@@ -182,9 +183,9 @@ async def aggregate(inp: Input, ctx: ToolContext) -> Output:
     )
 
 
-def _read_rows(path, sheet: str | None, header_row: int) -> tuple[list[str], list[dict[str, Any]]]:
+def _read_rows(path, sheet: str | None, header_row: int, delimiter: str | None = None) -> tuple[list[str], list[dict[str, Any]]]:
     """The file's header and its rows."""
-    header, values = read_sheet(path, sheet, header_row)
+    header, values = read_sheet(path, sheet, header_row, delimiter)
 
     return header, [dict(zip(header, row)) for row in values]
 
