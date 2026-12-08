@@ -18,7 +18,18 @@ def cron_trigger(expr: str) -> CronTrigger:
     """Raises ValueError with a message the user (or the model) can act on."""
     fields = expr.split()
 
-    days = fields[4] if len(fields) == 5 else ""
+    if len(fields) != 5:
+        raise ValueError(f"полей {len(fields)}, а нужно пять: минута час день-месяца месяц день-недели — «0 17 * * FRI» это каждая пятница в 17:00")
+
+    # «0 17 FRI * *»: the weekday where the day of the month goes.
+    for field in fields[2:4]:
+        if re.search(r"(?i)\b(?:MON|TUE|WED|THU|FRI|SAT|SUN)\b", field) and fields[2].lower() != "last":
+            raise ValueError(
+                f"день недели «{field}» стоит не в своём поле: поля идут так — минута час день-месяца месяц день-недели; "
+                f"«{fields[0]} {fields[1]} * * {field.upper()}» — то же время в этот день каждую неделю"
+            )
+
+    days = fields[4]
 
     # The scheduler drops what it does not know without a word: «MON#1» would run every
     # Monday, «MON-FRI/2» every weekday.
@@ -43,7 +54,7 @@ def cron_trigger(expr: str) -> CronTrigger:
     # «last» with a weekday ran only in a month ending on that weekday (the scheduler
     # needs both): it means the last such weekday of the month — «0 9 last * FRI» is the
     # last Friday, as people say it.
-    if len(fields) == 5 and fields[2].lower() == "last" and days not in ("", "*"):
+    if fields[2].lower() == "last" and days not in ("", "*"):
         if days.upper() not in _DAYS:
             raise ValueError(f"«last» с днями недели — только с одним днём: «0 9 last * FRI» — последняя пятница месяца, а не «{days}»")
         minute, hour, _, month, _ = fields

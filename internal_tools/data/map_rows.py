@@ -3,18 +3,19 @@ turn one step's rows (`{key, total}`) into the `{client, amount}` the next one w
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Annotated, Any
 
 from jinja2 import TemplateError
 from pydantic import Field
 
 from common import templating
 from common.tools import ToolContext, ToolError, ToolInput, ToolOutput, tool
+from common.tools.fields import Expressions
 
 
 class Input(ToolInput):
     rows: list[dict[str, Any]] = Field(description="Исходные строки — результат предыдущего шага")
-    fields: dict[str, str] = Field(
+    fields: Annotated[dict[str, str], Expressions("row")] = Field(
         description=(
             "Новое поле → выражение над `row` БЕЗ фигурных скобок, например "
             "{'client': 'row.name', 'amount': 'row.total | format_number'}"

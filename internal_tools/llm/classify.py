@@ -7,6 +7,7 @@ from pydantic import Field
 
 from common.errors import ApiError
 from common.tools import ToolContext, ToolError, ToolInput, ToolOutput, tool
+from common.tools.fields import TextSource
 from internal_tools.llm.inputs import gather_text
 from internal_tools.llm.model import instruct, unanswered
 
@@ -22,7 +23,7 @@ def _strings(value: Any) -> list[str]:
 
 
 class ClassifyInput(ToolInput):
-    input: Any = Field(description="Текст или результат предыдущего шага (документ — его прочитанный text)")
+    input: TextSource = Field(description="Текст или результат предыдущего шага (документ — его прочитанный text)")
     labels: list[str] = Field(min_length=2, description="Возможные категории")
     instruction: str = Field(default="", description="Как различать категории")
 

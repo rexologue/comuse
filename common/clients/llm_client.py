@@ -130,9 +130,12 @@ class LLMClient:
         tools: list[dict[str, Any]] | None = None,
         response_format: dict[str, Any] | None = None,
         sampling: Sampling | None = None,
+        max_tokens: int | None = None,
     ) -> dict[str, Any]:
         """One non-streaming completion; returns the assistant message with
-        reasoning blocks stripped from `content`."""
+        reasoning blocks stripped from `content`. With `max_tokens`, a reply that
+        reaches it raises ReplyTooLong: the caller knows how long a right answer can be,
+        and a model that repeats itself writes on for minutes otherwise."""
         body: dict[str, Any] = {"model": model, "messages": messages, "stream": False, **(sampling or Sampling()).body()}
 
         if tools:
@@ -141,11 +144,18 @@ class LLMClient:
         if response_format is not None:
             body["response_format"] = response_format
 
-        message, finish = _choice(await self._send("POST", self.route, json_body=body))
+        if max_tokens:
+            body["max_tokens"] = max_tokens
 
-        # The reply hit the server's length limit (one server cut every reply at 256
-        # tokens, whatever max_tokens said): it is asked to go on from where it stopped.
+        data = await self._send("POST", self.route, json_body=body)
+        message, finish = _choice(data)
+
         if finish == "length" and not message.get("tool_calls"):
+            if max_tokens and _reached(data, message, max_tokens):
+                raise ReplyTooLong(max_tokens, strip_think(message.get("content") or ""))
+
+            # The server's own length limit (one server cut every reply at 256 tokens,
+            # whatever max_tokens said): it is asked to go on from where it stopped.
             message = await self._continued(body, message)
 
         message["content"] = strip_think(message.get("content") or "")
@@ -217,8 +227,10 @@ class LLMClient:
         validate: Callable[[Any], Any] | None = None,
         attempts: int = 3,
         sampling: Sampling | None = None,
+        max_tokens: int | None = None,
     ) -> Any:
-        """Ask for JSON matching `schema`; validation errors go back to the model.
+        """Ask for JSON matching `schema`; validation errors go back to the model. A
+        reply that reaches `max_tokens` unfinished is one of them: it costs an attempt.
 
         Output modes are tried from strict to loose: json_schema, json_object, then
         plain text with the schema in the prompt. A server or model that rejects a mode
@@ -243,8 +255,20 @@ class LLMClient:
                     model=model,
                     response_format=_response_format(mode, name, schema),
                     sampling=sampling,
+                    max_tokens=max_tokens,
                 )
                 content = message["content"]
+
+            except ReplyTooLong as e:
+                attempt += 1
+                last_error = str(e)
+                log.warning("structured attempt %d of %s: %s", attempt, model, last_error)
+                # The start of it only: the whole would be as long again in every retry.
+                conversation = conversation + [
+                    {"role": "assistant", "content": truncate(e.content, 1000) or "…"},
+                    {"role": "user", "content": f"{last_error}. Верни JSON заново и целиком: только то, что нужно, без повторов."},
+                ]
+                continue
 
             except ApiError as e:
                 if mode < _LAST_MODE and e.status_code in (400, 422, 500, 502):
@@ -352,6 +376,28 @@ class LLMClient:
         text = text.replace(self.base_url.rstrip("/"), "‹адрес›")
 
         return text.replace(host, "‹адрес›") if host else text
+
+
+class ReplyTooLong(ValueError):
+    """The reply reached the length its caller allowed and was not finished."""
+
+    def __init__(self, max_tokens: int, content: str):
+        super().__init__(
+            f"Ответ оборван: он длиннее {max_tokens} токенов и не закончился — так бывает, когда в нём повторяется одно и то же"
+        )
+
+        self.max_tokens = max_tokens
+        self.content = content
+
+
+def _reached(data: Any, message: dict[str, Any], max_tokens: int) -> bool:
+    """Cut at the caller's limit, not at a lower one of the server's own. A server that
+    does not count tokens: a reply of that many tokens has at least as many characters."""
+    used = (data.get("usage") or {}).get("completion_tokens") if isinstance(data, dict) else None
+    if isinstance(used, int):
+        return used >= max_tokens
+
+    return len(message.get("content") or "") + len(message.get("reasoning_content") or "") >= max_tokens
 
 
 def _choice(data: Any) -> tuple[dict[str, Any], str | None]:

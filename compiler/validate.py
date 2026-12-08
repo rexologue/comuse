@@ -77,8 +77,13 @@ def validate_spec(data: Any, catalog: dict[str, dict[str, Any]]) -> TaskSpec:
             )
 
         unknown = templating.referenced_names(expr) - templating.SCOPE_NAMES - variable_names
-        if unknown:
-            errors.append(f"variables.{name}: неизвестные имена {sorted(unknown)}")
+        if unknown & step_ids:
+            errors.append(
+                f"variables.{name}: {sorted(unknown & step_ids)} — шаги, а переменные считаются до первого шага и результатов "
+                "шагов не видят: впиши это выражение прямо в аргументы шага, которому оно нужно"
+            )
+        if unknown - step_ids:
+            errors.append(f"variables.{name}: неизвестные имена {sorted(unknown - step_ids)}")
 
     scope = templating.SCOPE_NAMES | variable_names
     _check_steps(spec.steps, scope, {}, catalog, errors, path="steps", known=_known_before_run(spec))
@@ -131,8 +136,10 @@ def _check_steps(
         else:
             _check_tool_step(step, visible, catalog, errors, where, known)
             _check_output_refs(step.args, outputs, catalog, f"{where}.args", errors)
+            _check_ref_types(step, outputs, catalog, f"{where}.args", errors)
             outputs[step.id] = _output_schema(step, catalog)
 
+        _check_step_fields(step, outputs, where, errors)
         _check_foreach_refs(step, foreachs, f"{where}", errors)
         visible.add(step.id)
 
@@ -264,6 +271,258 @@ def _check_output_refs(
                 )
 
 
+def _check_step_fields(step: Step, outputs: dict[str, dict[str, Any] | None], where: str, errors: list[str]) -> None:
+    """A step above is `{output: …}` and nothing else: `totals.rows` among a dozen right
+    `totals.output.…` passes every other check and fails at the run («'dict object' has
+    no attribute 'rows'»). A foreach's own ways to get it wrong are _check_foreach_refs'."""
+    texts = [(f"{where}.{name}", templating.single_expression(text) or text) for name, text in (("when", step.when), ("foreach", step.foreach)) if text]
+    texts = [(place, "{{ " + text + " }}") for place, text in texts]
+    texts += [(f"{where}.args", text) for text in strings_in(step.args) if templating.has_template(text)]
+
+    for place, text in texts:
+        try:
+            tree = templating.make_env().parse(text)
+
+        except Exception:
+            continue  # check_syntax reports it
+
+        # A loop's or a {% set %}'s own name may be a step's: then it is not the step.
+        own = {node.name for node in tree.find_all(nodes.Name) if node.ctx != "load"}
+
+        for node in tree.find_all((nodes.Getattr, nodes.Getitem)):
+            field = node.attr if isinstance(node, nodes.Getattr) else node.arg.value if isinstance(node.arg, nodes.Const) else None
+            name = node.node.name if isinstance(node.node, nodes.Name) else None
+
+            if name in own or outputs.get(name) is None or not isinstance(field, str) or field == "output":
+                continue
+
+            error = f"{place}: `{name}.{field}` — результат шага лежит под `.output`: `{name}.output.{field}`"
+            if error not in errors:
+                errors.append(error)
+
+
+_TYPE_WORDS = {"string": "строка", "array": "список", "object": "объект", "number": "число", "integer": "число", "boolean": "да/нет"}
+
+
+def _check_ref_types(
+    step: Step,
+    outputs: dict[str, dict[str, Any] | None],
+    catalog: dict[str, dict[str, Any]],
+    where: str,
+    errors: list[str],
+) -> None:
+    """An argument that is one `{{ … }}` gets the value as it is, a list as a list: the
+    whole `files.output.files` where one path is expected passes every other check and
+    fails at the run («path: Input should be a valid string»). So does a file's path, or
+    a listing, where a tool reads text (the manifest's `text_args`)."""
+    manifest = catalog.get(step.tool or "") or {}
+    schema = manifest.get("input_schema") or {}
+    properties, defs = schema.get("properties", {}), schema.get("$defs", {})
+
+    for key, names in (manifest.get("expr_args") or {}).items():
+        _check_expressions(step.args.get(key), set(names), f"{where}.{key}", errors)
+
+    for key, value in step.args.items():
+        if key in (manifest.get("text_args") or []):
+            # As the tool looks at it: the value itself, or the lists a mapping holds.
+            for inner in [value, *(value.values() if isinstance(value, dict) else [])]:
+                found = _referenced(inner, outputs)
+                if found is not None and _names_files(*found):
+                    errors.append(_not_text(f"{where}.{key}", step.tool, *found))
+            continue
+
+        found = _referenced(value, outputs)
+        if found is None or not isinstance(properties.get(key), dict):
+            continue
+
+        ref, node, out_defs = found
+        got, wanted = _types(node, out_defs) - {"null"}, _types(properties[key], defs)
+        if not got or not wanted or got & wanted:
+            continue
+
+        errors.append(
+            f"{where}.{key}: `{ref}` — {_words(got)}, а аргументу нужно: {_words(wanted - {'null'})}"
+            f"{_type_hint(ref, got, wanted, _resolve(node, out_defs), out_defs)}"
+        )
+
+
+def _check_expressions(value: Any, names: set[str], where: str, errors: list[str]) -> None:
+    """Each value of the mapping compiles and uses only what it will have: «row.№» and a
+    step's result inside it passed every other check and failed at the run."""
+    if not isinstance(value, dict):
+        return
+
+    for field, expr in value.items():
+        # Braces here are the task's own template: the runner fills it in before the tool.
+        if not isinstance(expr, str) or templating.has_template(expr):
+            continue
+
+        broken = templating.check_expression(expr)
+        if broken:
+            errors.append(
+                f"{where}.{field}: {broken[0]}. Поле с именем не из букв, цифр и «_» берётся в скобках: "
+                f"{sorted(names)[0]}['№'], {sorted(names)[0]}['Сумма, руб.']"
+            )
+            continue
+
+        # The tool evaluates it with its own names only: no today, no steps, no variables.
+        unknown = templating.expression_names(expr) - names - (templating.SCOPE_NAMES - {"today", "now"})
+        if unknown:
+            errors.append(f"{where}.{field}: {expr!r} — здесь есть только {sorted(names)}, а {sorted(unknown)} нет")
+
+
+def _not_text(where: str, tool: str | None, ref: str, node: dict[str, Any], defs: dict[str, Any]) -> str:
+    """What to do instead, by what was meant: the files' text, their names, or one file of several."""
+    said = f"{where}: `{ref}` — файлы (пути), а не то, что в них: `{tool}` читает текст и имя файла принял бы за сам текст. "
+    node = _resolve(node, defs)
+
+    if node.get("type") == "string":
+        return said + "Нужен текст файла — перед этим шагом поставь шаг, который файл читает, и передай сюда его результат"
+
+    # The listing itself, or the step's whole result that holds it.
+    if node.get("type") != "array":
+        name, node = next((n, _resolve(f, defs)) for n, f in node["properties"].items() if _resolve(f, defs).get("type") == "array")
+        ref = f"{ref}.{name}"
+    fields = _resolve(node.get("items") or {}, defs).get("properties") or {}
+
+    ways = ["Нужен текст файлов — поставь перед этим шаг, который их читает, и передай сюда его результат"]
+    if "name" in fields:
+        ways.append(f"Нужны только имена — `{ref} | map(attribute='name') | list`")
+    newest = f", последний изменённый — `({ref} | sort(attribute='modified') | last).path`" if "modified" in fields else ""
+    ways.append(f"Выбрать из списка один файл — не этим шагом, а выражением: первый — `{ref}.0.path`{newest}")
+
+    return said + ". ".join(ways)
+
+
+# Filters that give the list they got (in another order, or less of it), and one item of it.
+_SAME_LIST = {"sort", "reverse", "unique", "list"}
+_ONE_ITEM = {"first", "last"}
+
+
+def _referenced(value: Any, outputs: dict[str, dict[str, Any] | None]) -> tuple[str, dict[str, Any], dict[str, Any]] | None:
+    """`files.output.files.0.path` as the whole value: the reference, the schema of what
+    it points at, the schema's $defs. `(files.output.files | sort(attribute='modified') |
+    last).path` too. None when it is anything else (text around it, another filter, a
+    variable) or what it points at has no schema."""
+    expr = templating.single_expression(value)
+    if expr is None:
+        return None
+
+    try:
+        node = templating.make_env().parse("{{ " + expr + " }}").body[0].nodes[0]
+
+    except Exception:
+        return None  # check_syntax reports it
+
+    found = _schema_at(node, outputs)
+
+    return (expr, *found) if found else None
+
+
+def _schema_at(node: nodes.Node, outputs: dict[str, dict[str, Any] | None]) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    """The schema of what an expression gives, and its $defs; None where it cannot be told."""
+    if isinstance(node, nodes.Filter):
+        inner = _schema_at(node.node, outputs) if node.node is not None and node.name in _SAME_LIST | _ONE_ITEM else None
+        if inner is None or _resolve(*inner).get("type") != "array":
+            return None
+
+        items = _resolve(*inner).get("items")
+        if node.name in _SAME_LIST:
+            return inner
+
+        return (items, inner[1]) if isinstance(items, dict) else None
+
+    if isinstance(node, nodes.Getattr):
+        field: Any = node.attr
+    elif isinstance(node, nodes.Getitem) and isinstance(node.arg, nodes.Const) and isinstance(node.arg.value, (str, int)):
+        field = node.arg.value
+    else:
+        return None
+
+    # `<step>.output`: where every reference starts.
+    if isinstance(node.node, nodes.Name):
+        schema = outputs.get(node.node.name) if field == "output" else None
+        return (schema, schema.get("$defs", {})) if schema is not None else None
+
+    inner = _schema_at(node.node, outputs)
+    if inner is None:
+        return None
+
+    at, defs = _resolve(*inner), inner[1]
+    if isinstance(field, int):
+        at = at.get("items") if at.get("type") == "array" else None
+    elif at.get("properties"):
+        at = at["properties"].get(field)
+    else:
+        at = at.get("additionalProperties")
+
+    # Free-form, or a field that is not there (_check_output_refs says so).
+    return (at, defs) if isinstance(at, dict) else None
+
+
+def _names_files(ref: str, node: dict[str, Any], defs: dict[str, Any]) -> bool:
+    """What a text tool refuses at the run (llm.*, internal_tools/llm/inputs.py), told
+    from the schema: a `path`, or a listing — items with a path and no text of their own."""
+    node = _resolve(node, defs)
+
+    def is_listing(items: Any) -> bool:
+        fields = _resolve(items, defs).get("properties") or {} if isinstance(items, dict) else {}
+        return "path" in fields and "text" not in fields
+
+    if node.get("type") == "string":
+        return re.split(r"[.\[]", ref)[-1].strip("'\"] ") == "path"
+
+    if node.get("type") == "array":
+        return is_listing(node.get("items"))
+
+    # A step's whole result: its text is text (a read document), a list of files is not.
+    fields = node.get("properties") or {}
+    return "text" not in fields and any(_resolve(f, defs).get("type") == "array" and is_listing(_resolve(f, defs).get("items")) for f in fields.values())
+
+
+def _types(node: dict[str, Any], defs: dict[str, Any]) -> set[str]:
+    """JSON types a schema allows; empty — any (nothing said, or too loose to tell)."""
+    ref = node.get("$ref", "")
+    if ref.startswith("#/$defs/"):
+        node = defs.get(ref.split("/")[-1], {})
+
+    options = node.get("anyOf") or node.get("oneOf")
+    if options:
+        each = [_types(option, defs) if isinstance(option, dict) else set() for option in options]
+        return set().union(*each) if all(each) else set()
+
+    kind = node.get("type")
+    kinds = set(kind) if isinstance(kind, list) else {kind} if isinstance(kind, str) else set()
+    if not kinds and node.get("properties"):
+        kinds = {"object"}
+
+    # A whole number is a number, and where a number is asked a whole one will do.
+    return kinds | {"integer", "number"} if kinds & {"integer", "number"} else kinds
+
+
+def _words(kinds: set[str]) -> str:
+    return " или ".join(dict.fromkeys(_TYPE_WORDS.get(kind, kind) for kind in sorted(kinds)))
+
+
+def _type_hint(ref: str, got: set[str], wanted: set[str], node: dict[str, Any], defs: dict[str, Any]) -> str:
+    """What to write instead, for the mix-ups that happen."""
+    if "array" in got and "string" in wanted:
+        fields = sorted(_resolve(node.get("items") or {}, defs).get("properties") or {})
+        one = f"`{ref}.0.<поле>` (поля элемента: {fields})" if fields else f"`{ref}.0`"
+        return f". Один элемент — {one}; каждый по очереди — шагом foreach по этому списку"
+
+    if "object" in got and "string" in wanted and node.get("properties"):
+        return f". Возьми его поле: есть {sorted(node['properties'])}"
+
+    if got & {"number", "integer"} and "string" in wanted:
+        return f". Как текст — `{{{{ {ref} | string }}}}`"
+
+    if "array" in wanted and "array" not in got:
+        return f'. Список из одного значения — ["{{{{ {ref} }}}}"]'
+
+    return ""
+
+
 _TEMPLATE = re.compile(r"\{\{.*?\}\}|\{%.*?%\}", re.S)
 
 
@@ -275,8 +534,11 @@ def _check_foreach_refs(step: Step, foreachs: dict[str, list[str]], where: str, 
 
     for text in texts:
         for template in _TEMPLATE.findall(text):
+            # A filter called as the step is (`| sort(attribute=…)` beside a foreach `sort`) is not the step.
+            names_only = re.sub(r"\|\s*[A-Za-z_]\w*", "|", template)
+
             for foreach_id, children in foreachs.items():
-                if re.search(rf"(?<![\w.]){foreach_id}\b(?!\.output)", template):
+                if re.search(rf"(?<![\w.]){foreach_id}\b(?!\.output)", names_only):
                     errors.append(
                         f"{where}: `{foreach_id}` — шаг foreach, его результат — `{foreach_id}.output` (список); "
                         f"например {{% for r in {foreach_id}.output %}}"

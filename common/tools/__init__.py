@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict
 from common.tools.context import Credential, PermissionDenied, ToolContext, ToolError
 from common.tools.definition import definition_hash
 from common.tools.settings import ToolSettings, check_settings
-from common.tools.fields import PATH_ARG
+from common.tools.fields import PATH_ARG, Expressions, ReadsText
 from common.tools.guides import guide_of
 from common.tools.refs import file_refs
 from common.utils import strings_in
@@ -126,6 +126,16 @@ class ToolSpec:
             "guide": guide_of(self.name),
             "core": self.core,
             "chat_only": self.chat_only,
+            # Arguments read as text, where a file's path is never what is meant: for the
+            # compiler's checks, not part of the definition (common/tools/fields.py).
+            "text_args": [name for name, field in self.input_model.model_fields.items() if any(isinstance(m, ReadsText) for m in field.metadata)],
+            # Mappings of expressions, and the names an expression may use: {argument: [names]}.
+            "expr_args": {
+                name: list(mark.names)
+                for name, field in self.input_model.model_fields.items()
+                for mark in field.metadata
+                if isinstance(mark, Expressions)
+            },
             "source": "internal",
         }
 

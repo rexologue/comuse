@@ -5,13 +5,14 @@ from typing import Any
 from pydantic import Field
 
 from common.tools import ToolContext, ToolError, ToolInput, ToolOutput, tool
+from common.tools.fields import TextSource
 from internal_tools.llm.inputs import gather_text
 from internal_tools.llm.model import instruct
 
 
 class WriteInput(ToolInput):
     instruction: str = Field(description="Что написать: письмо, резюме, комментарий")
-    context: Any = Field(default=None, description="Данные или текст документов (прочитанный предыдущим шагом), на которые опираться")
+    context: TextSource = Field(default=None, description="Данные или текст документов (прочитанный предыдущим шагом), на которые опираться")
 
 
 class WriteOutput(ToolOutput):

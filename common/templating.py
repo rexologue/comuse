@@ -171,6 +171,14 @@ def has_template(value: Any) -> bool:
     return isinstance(value, str) and ("{{" in value or "{%" in value)
 
 
+def single_expression(text: Any) -> str | None:
+    """The expression of a string that is one `{{ … }}` and nothing else: such a string is
+    given as the expression's value (a list stays a list), not as text."""
+    match = _SINGLE_EXPR.match(text) if has_template(text) else None
+
+    return match.group("expr").strip() if match and "{{" not in match.group("expr") else None
+
+
 def render(value: Any, ctx: dict[str, Any]) -> Any:
     """Render templates anywhere inside a JSON-like value."""
     if isinstance(value, str):
@@ -286,7 +294,15 @@ def check_syntax(value: Any) -> list[str]:
 
 
 def check_expression(expr: str) -> list[str]:
-    return check_syntax(_as_template(expr))
+    template = _as_template(expr)
+
+    # «{{ {{ totals.output.rows }} > 0 }}»: the parser's own words for it name no cause.
+    inner = template[2:-2]
+    if "{{" in inner or "}}" in inner:
+        plain = " ".join(inner.replace("{{", " ").replace("}}", " ").split())
+        return [f"{expr!r}: это одно выражение — имена в нём пишутся без своих {{{{ }}}}: {plain!r}"]
+
+    return check_syntax(template)
 
 
 def _as_template(expr: str) -> str:

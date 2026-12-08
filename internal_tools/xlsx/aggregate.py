@@ -105,7 +105,7 @@ class Output(ToolOutput):
 async def aggregate(inp: Input, ctx: ToolContext) -> Output:
     paths = [ctx.read_path(ref) for ref in file_refs(inp.inputs)]
     if not paths:
-        raise ToolError("Нет файлов для подсчёта")
+        raise ToolError("Нет файлов для подсчёта: в inputs нужен путь таблицы или список файлов, а не её строки (rows)")
 
     wanted = [*inp.sum_columns, *([inp.group_by] if inp.group_by else []), *(w.column for w in inp.where)]
     rows: list[dict[str, Any]] = []

@@ -7,12 +7,13 @@ from pydantic import Field
 
 from common.errors import ApiError
 from common.tools import ToolContext, ToolError, ToolInput, ToolOutput, tool
+from common.tools.fields import TextSource
 from internal_tools.llm.inputs import gather_text
 from internal_tools.llm.model import instruct, unanswered
 
 
 class ExtractInput(ToolInput):
-    inputs: Any = Field(description="Откуда извлекать: текст (документ — его text, прочитанный предыдущим шагом) или результат предыдущего шага")
+    inputs: TextSource = Field(description="Откуда извлекать: текст (документ — его text, прочитанный предыдущим шагом) или результат предыдущего шага")
     instruction: str = Field(description="Что именно извлечь")
     output_schema: dict[str, Any] = Field(
         description="JSON Schema результата, например {'type':'object','properties':{'revenue':{'type':'number'}}}"

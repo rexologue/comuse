@@ -106,6 +106,7 @@ class Compiler:
             name="task_spec",
             validate=validate,
             attempts=tunables.get("compiler_max_attempts"),
+            max_tokens=tunables.get("compiler_max_reply_tokens"),
         )
 
 
@@ -132,6 +133,7 @@ class Compiler:
             name="task_patch",
             validate=validate,
             attempts=tunables.get("compiler_max_attempts"),
+            max_tokens=tunables.get("compiler_max_reply_tokens"),
         )
 
         return self._new_version(
